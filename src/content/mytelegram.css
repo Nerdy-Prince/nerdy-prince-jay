@@ -3,16 +3,16 @@
   position: absolute;
   z-index: 2147483600;
   border-radius: 12px;
-  border: 2px solid #6ee7ff;
-  box-shadow: 0 0 0 3000px rgba(4, 6, 16, 0.62), 0 0 26px rgba(110, 231, 255, 0.7);
+  border: 2px solid #fb8a3c;
+  box-shadow: 0 0 0 3000px rgba(4, 6, 16, 0.62), 0 0 26px rgba(251, 138, 60, 0.7);
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.25s, top 0.25s, left 0.25s, width 0.25s, height 0.25s;
 }
 .np-spot.show { opacity: 1; animation: np-pulse 1.6s ease-in-out infinite; }
 @keyframes np-pulse {
-  0%, 100% { box-shadow: 0 0 0 3000px rgba(4, 6, 16, 0.62), 0 0 22px rgba(110, 231, 255, 0.55); }
-  50% { box-shadow: 0 0 0 3000px rgba(4, 6, 16, 0.66), 0 0 34px rgba(167, 139, 250, 0.9); }
+  0%, 100% { box-shadow: 0 0 0 3000px rgba(4, 6, 16, 0.62), 0 0 22px rgba(251, 138, 60, 0.55); }
+  50% { box-shadow: 0 0 0 3000px rgba(4, 6, 16, 0.66), 0 0 34px rgba(255, 178, 84, 0.9); }
 }
 
 .np-bubble {
@@ -25,7 +25,7 @@
   color: #f2f4ff;
   direction: rtl;
   background: linear-gradient(135deg, rgba(38, 40, 70, 0.97), rgba(24, 26, 48, 0.97));
-  border: 1px solid rgba(167, 139, 250, 0.5);
+  border: 1px solid rgba(255, 178, 84, 0.5);
   box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.9);
   pointer-events: none;
   opacity: 0;

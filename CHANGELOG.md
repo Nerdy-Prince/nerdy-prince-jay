@@ -2,6 +2,56 @@
 
 All notable changes to this project are documented here.
 
+## [1.3.3] — 2026-12-11
+
+### Fixed
+- **The one-click button lied about success.** The service worker threw away the
+  offscreen `queued`/`skipped` counts and always reported `items.length`, so
+  clicking the same tweet twice (deduped to zero) still showed a green
+  «به صف اضافه شد ✓». It now reports what actually happened, and the button
+  distinguishes «قبلاً در صف بود», «N افزوده · M تکراری» and the not-signed-in
+  case.
+- **"Add to Telegram" before logging in was a silent dead end.** The clip was
+  parked as "waiting for login" but the panel opened on the welcome screen with
+  no hint anywhere. A persistent banner now appears on every view when there is
+  queued work but no signed-in account, with a one-click «ورود».
+- **The injected button could vanish permanently on X's SPA re-renders.** A
+  `WeakSet` of seen articles meant an `<article>` that React reconciled in place
+  (button removed, element object unchanged) was skipped forever. The scan is
+  now idempotent and self-healing: an article is "done" only while its button is
+  still attached; otherwise it is re-injected. The observer is debounced too.
+- **Stall/ceiling download aborts were misreported as "Failed to fetch".** The
+  abort reason lived in `.message` but the catch read `.__why`, which was always
+  undefined, so «دانلود طول کشید — شبکه کند است» never appeared. The reason is
+  now carried onto the error explicitly.
+- **A wrong tweet id could be captured on quote/reply tweets.** The first
+  `/status/` link in an article is often the quoted tweet's; the extractor now
+  prefers the tweet's own permalink (its `User-Name` time link).
+- **The «بستن خودکار پنل» toggle did nothing.** Its value was persisted but
+  never read back or acted on. It now restores its state and actually closes the
+  panel once the queue finishes.
+- **«بازنشانی» did not really reset.** Clearing `chrome.storage.local` alone was
+  undone by the offscreen worker (the single writer of the queue) re-persisting
+  its in-memory queue on the next heartbeat. A new `RESET` command logs out and
+  clears the worker's memory first.
+
+### Improved — accessibility, honesty \u0026 hygiene
+- The settings switches are keyboard-reachable again (`display:none` had removed
+  them from the tab order), with a visible focus ring.
+- Queue rows are built with DOM nodes + `textContent` instead of interpolated
+  `innerHTML` (a crafted poster/URL could break out of an attribute).
+- The injected X button honors the light theme, carries `dir="rtl"`/`lang="fa"`,
+  and `prefers-reduced-motion`.
+- Real i18n: the manifest now uses `__MSG_extName__`/`__MSG_extDesc__`/
+  `__MSG_actionTitle__` from `_locales`, so the declared locales are no longer
+  dead weight.
+- `npm test` now runs the **full** suite (13 scripts) instead of two.
+
+### Notes
+- No P0 was found; the MTProto GIF recipe, dedupe, storage proxy, dialog
+  silencing and single-writer discipline are sound and were left untouched.
+- A new `scripts/abort-reset-test.mjs` locks the abort-reason and reset fixes.
+
 ## [1.3.2] — 2026-12-10
 
 ### Fixed — the real cause of the hangs and the un-dismissable popup

@@ -2,5 +2,6 @@
   "extName": { "message": "Nerdy Prince — X → Telegram GIF Bridge" },
   "extDesc": {
     "message": "گیف‌های X را مستقیم و با یک کلیک به مجموعهٔ GIF های تلگرامت اضافه کن."
-  }
+  },
+  "actionTitle": { "message": "Nerdy Prince — باز کردن پنل" }
 }

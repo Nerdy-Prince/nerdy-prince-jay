@@ -9,8 +9,21 @@ const views = ['welcome', 'creds', 'login', 'hub'];
 
 function show(view) {
   views.forEach((v) => ($(`view-${v}`).hidden = v !== view));
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: 'auto' });
 }
+
+// A queued-but-not-signed-in state used to be invisible: the one-click button
+// said ✓, the panel opened on the welcome screen, and nothing explained that the
+// clip was parked. This banner fixes that on every view.
+function updateLoginBanner() {
+  const banner = $('login-banner');
+  if (!banner) return;
+  const waiting = queue.some((q) => q.state === 'pending' && /ورود|login/i.test(String(q.detail || '')));
+  const active = queue.filter((q) => q.state === 'pending' || q.state === 'working').length;
+  const showBanner = waiting || (active > 0 && meMissing);
+  banner.hidden = !showBanner;
+}
+let meMissing = false;
 
 /* ----------------------------- toasts ----------------------------- */
 function toast(msg, kind = '') {
@@ -83,6 +96,7 @@ function renderQueue() {
 
   list.innerHTML = '';
   $('queue-empty').hidden = queue.length > 0;
+  updateLoginBanner();
 
   const items = sortedQueue();
   let lastGroup = null;
@@ -101,27 +115,81 @@ function renderQueue() {
     li.className = `q-item q-${item.state}`;
     const canRetry = item.state === 'error' || item.state === 'pending';
     const showBar = item.state === 'working' || item.state === 'pending';
-    const thumb = item.poster
-      ? `<img class="q-thumb" alt="" src="${item.poster}" />`
-      : `<span class="q-thumb q-thumb-empty"></span>`;
-    li.innerHTML = `
-      <div class="q-preview" title="پیش‌نمایش">
-        ${thumb}
-        ${item.url ? `<video class="q-hover" muted loop playsinline preload="none" src="${item.url}"></video>` : ''}
-      </div>
-      <div class="q-body">
-        <div class="q-title">${item.label || 'گیف X'}</div>
-        <div class="q-meta">${item.detail || ''}</div>
-        ${showBar ? `<div class="q-bar"><i style="width:${Math.round((item.progress || 0) * 100)}%"></i></div>` : ''}
-      </div>
-      <div class="q-actions">
-        <div class="q-state ${item.state}">${stateLabel(item.state)}</div>
-        ${canRetry ? '<button class="q-retry" title="تلاش مجدد">↻</button>' : ''}
-        <button class="q-remove" title="حذف">✕</button>
-      </div>`;
+    // Build with nodes + textContent so a poster/url/label from X can never break
+    // out of an attribute (innerHTML with interpolated URLs is an injection risk).
+    const esc = (s) => String(s == null ? '' : s);
+    const preview = document.createElement('div');
+    preview.className = 'q-preview';
+    preview.title = 'پیش‌نمایش';
+    preview.tabIndex = 0;
+    preview.setAttribute('role', 'button');
+    preview.setAttribute('aria-label', 'پیش‌نمایش');
+    if (item.poster) {
+      const img = document.createElement('img');
+      img.className = 'q-thumb';
+      img.alt = '';
+      img.src = esc(item.poster);
+      preview.appendChild(img);
+    } else {
+      const span = document.createElement('span');
+      span.className = 'q-thumb q-thumb-empty';
+      preview.appendChild(span);
+    }
+    if (item.url) {
+      const vid = document.createElement('video');
+      vid.className = 'q-hover';
+      vid.muted = true;
+      vid.loop = true;
+      vid.playsInline = true;
+      vid.preload = 'none';
+      vid.src = esc(item.url);
+      preview.appendChild(vid);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'q-body';
+    const title = document.createElement('div');
+    title.className = 'q-title';
+    title.textContent = item.label || 'گیف X';
+    body.appendChild(title);
+    const meta = document.createElement('div');
+    meta.className = 'q-meta';
+    meta.textContent = item.detail || '';
+    body.appendChild(meta);
+    if (showBar) {
+      const bar = document.createElement('div');
+      bar.className = 'q-bar';
+      const fill = document.createElement('i');
+      fill.style.width = `${Math.round((item.progress || 0) * 100)}%`;
+      bar.appendChild(fill);
+      body.appendChild(bar);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'q-actions';
+    const stateEl = document.createElement('div');
+    stateEl.className = `q-state ${item.state}`;
+    stateEl.textContent = stateLabel(item.state);
+    actions.appendChild(stateEl);
+    if (canRetry) {
+      const rbtn = document.createElement('button');
+      rbtn.className = 'q-retry';
+      rbtn.title = 'تلاش مجدد';
+      rbtn.setAttribute('aria-label', 'تلاش مجدد');
+      rbtn.textContent = '↻';
+      rbtn.addEventListener('click', () => call('RETRY', { id: item.id }).catch(() => {}));
+      actions.appendChild(rbtn);
+    }
+    const rm = document.createElement('button');
+    rm.className = 'q-remove';
+    rm.title = 'حذف';
+    rm.setAttribute('aria-label', 'حذف');
+    rm.textContent = '✕';
+    rm.addEventListener('click', () => call('REMOVE', { id: item.id }).catch(() => {}));
+    actions.appendChild(rm);
+
+    li.append(preview, body, actions);
     wirePreview(li);
-    li.querySelector('.q-retry')?.addEventListener('click', () => call('RETRY', { id: item.id }).catch(() => {}));
-    li.querySelector('.q-remove').addEventListener('click', () => call('REMOVE', { id: item.id }).catch(() => {}));
     list.appendChild(li);
   });
 }
@@ -168,6 +236,7 @@ async function refreshQueue() {
     if (Array.isArray(r?.queue)) {
       queue = r.queue;
       renderQueue();
+      maybeAutoClose();
     }
   } catch {
     /* keep last known */
@@ -223,7 +292,9 @@ async function getCreds() {
   return (await chrome.storage.local.get(KEYS.CREDENTIALS))[KEYS.CREDENTIALS] || null;
 }
 async function getMe() {
-  return (await chrome.storage.local.get(KEYS.ME))[KEYS.ME] || null;
+  const me = (await chrome.storage.local.get(KEYS.ME))[KEYS.ME] || null;
+  meMissing = !me;
+  return me;
 }
 
 function prefillCreds(creds) {
@@ -252,6 +323,9 @@ async function refreshCount() {
 
 /* --------------------------- credentials --------------------------- */
 $('btn-start').onclick = () => startWizard();
+
+const loginBannerBtn = $('login-banner-btn');
+if (loginBannerBtn) loginBannerBtn.onclick = () => startWizard();
 
 document.querySelectorAll('[data-act="open-mytelegram"]').forEach((btn) => {
   btn.addEventListener('click', async () => {
@@ -427,6 +501,11 @@ $('btn-logout').onclick = async () => {
 
 $('btn-reset').onclick = async () => {
   if (!confirm('همهٔ تنظیمات و سشن پاک شود؟')) return;
+  // Clearing storage alone is a lie: the offscreen worker holds the live GramJS
+  // client and the in-memory queue, and it is the single writer of `queue`, so
+  // it re-persists its queue on the next heartbeat. Ask it to drop everything
+  // too, then clear storage and reload.
+  await call('RESET').catch(() => {});
   await chrome.storage.local.clear();
   location.reload();
 };
@@ -435,6 +514,9 @@ $('btn-reset').onclick = async () => {
 (async function initSettings() {
   const s = (await chrome.storage.local.get('settings')).settings || {};
   $('opt-autodelete').checked = s.autoDelete !== false;
+  // The auto-close value must be READ back too, or the toggle always renders
+  // off even when it is on (it was persisted but never restored).
+  $('opt-autoclose').checked = s.autoClose === true;
 })();
 $('opt-autodelete').onchange = async () => {
   const s = (await chrome.storage.local.get('settings')).settings || {};
@@ -448,12 +530,31 @@ $('opt-autoclose').onchange = async () => {
 };
 
 /* --------------------------- live updates -------------------------- */
+let autoCloseArmed = false; // true once the queue had work and then emptied
+function maybeAutoClose() {
+  const active = queue.filter((q) => q.state === 'pending' || q.state === 'working').length;
+  if (active > 0) {
+    autoCloseArmed = true;
+    return;
+  }
+  // Queue just finished a run and the user asked the panel to close itself.
+  if (autoCloseArmed) {
+    autoCloseArmed = false;
+    chrome.storage.local.get('settings').then(({ settings }) => {
+      if (settings && settings.autoClose === true) {
+        setTimeout(() => window.close(), 1500);
+      }
+    });
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
   if (msg.to && msg.to !== 'panel') return;
   if (msg.type === 'STATE' && Array.isArray(msg.queue)) {
     queue = msg.queue;
     renderQueue();
+    maybeAutoClose();
     if (queue.some((q) => q.state === 'done')) refreshCount();
   } else if (msg.type === 'QUEUE_ADDED') {
     refreshQueue();

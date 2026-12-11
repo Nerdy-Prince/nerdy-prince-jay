@@ -54,21 +54,28 @@ export function describeError(e) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // AbortSignal.reason lets us distinguish a stall from the absolute ceiling.
+// NOTE: `new DOMException(msg,'AbortError')` sets `.message`, not a custom
+// property, so the reason must be copied onto the error explicitly (the fetch
+// catch reads `.__why`). Getting this wrong made every stall/ceiling abort
+// report as a generic "Failed to fetch".
 function makeAbort(why) {
   try {
-    return new DOMException(why, 'AbortError');
+    const e = new DOMException(why, 'AbortError');
+    e.__why = why;
+    return e;
   } catch {
     const e = new Error(why);
     e.name = 'AbortError';
+    e.__why = why;
     return e;
   }
 }
 
-function pickFilename(url, type) {
+function pickFilename(url, _type) {
   const m = String(url || '').match(/\/([^/?]+)\.(mp4|m3u8|jpg|jpeg|png|webp)/);
   const base = (m && m[1]) || `nerdy-${Date.now()}`;
-  const ext = type === 'gif' ? 'mp4' : 'mp4';
-  return `${base.slice(0, 40)}.${ext}`;
+  // X's "GIFs" are silent mp4 loops, so the saved extension is always .mp4.
+  return `${base.slice(0, 40)}.mp4`;
 }
 
 function withTimeout(promise, ms, message) {
@@ -154,7 +161,15 @@ export function createQueueRunner(options = {}) {
       res = await fetchImpl(url, { signal: controller.signal, credentials: 'omit' });
     } catch (e) {
       clearTimers();
-      throw new Error(e?.name === 'AbortError' && e.__why === 'ceiling' ? 'دانلود طول کشید' : 'Failed to fetch');
+      // A stall and the absolute ceiling are both "took too long" to the user,
+      // and both are distinguishable from a generic connection failure. `e` may
+      // be our own abort reason (a DOMException carrying .__why) or the
+      // AbortError fetch throws; check both.
+      const why = e?.__why || controller.signal?.reason?.__why;
+      if (e?.name === 'AbortError' || why === 'ceiling' || why === 'stall') {
+        throw new Error('دانلود طول کشید');
+      }
+      throw new Error('Failed to fetch');
     }
     if (!res.ok) {
       clearTimers();
@@ -312,6 +327,15 @@ export function createQueueRunner(options = {}) {
     return { ok: true };
   }
 
+  /** Wipe every item (and its persistence). Used by a full reset. */
+  async function clearAll() {
+    await ensureLoaded();
+    queue = [];
+    await save();
+    publish();
+    return { ok: true };
+  }
+
   async function pruneDone() {
     const done = queue.filter((x) => x.state === STATE.DONE);
     if (done.length <= keepDone) return;
@@ -448,6 +472,7 @@ export function createQueueRunner(options = {}) {
     retryAll,
     removeItem,
     clearDone,
+    clearAll,
     repairStuck,
   };
 }

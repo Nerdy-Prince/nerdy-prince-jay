@@ -217,6 +217,7 @@ const PANEL_CMDS = new Set([
   'RETRY_ALL',
   'REMOVE',
   'CLEAR_DONE',
+  'RESET',
 ]);
 
 // Every handler is wrapped so a thrown error still produces a response and the
@@ -342,7 +343,16 @@ async function handleBridgeGif(payloads, sender) {
   }));
   notifyPanel();
   if (resp?.ok === false) return resp;
-  return { ok: true, queued: items.length, id: items[0].filename };
+  // Report what ACTUALLY happened: the offscreen dedupe may have skipped some
+  // (or all) of these clips. Returning `items.length` made the button claim
+  // "added ✓" even when nothing new was queued.
+  return {
+    ok: true,
+    queued: typeof resp?.queued === 'number' ? resp.queued : items.length,
+    skipped: resp?.skipped || 0,
+    authorized: resp?.authorized !== false,
+    id: items[0].filename,
+  };
 }
 
 // Best-effort notification to an open side panel. Never rejects.

@@ -2,5 +2,6 @@
   "extName": { "message": "Nerdy Prince — X → Telegram GIF Bridge" },
   "extDesc": {
     "message": "Add GIFs from X straight to your Telegram saved-GIF collection in one click."
-  }
+  },
+  "actionTitle": { "message": "Nerdy Prince — open the panel" }
 }

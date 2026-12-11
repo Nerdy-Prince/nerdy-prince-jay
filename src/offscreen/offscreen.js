@@ -66,6 +66,15 @@ function broadcastState(queue) {
 
 /* ------------------------------ messaging -------------------------------- */
 
+// Bound a promise so a stalled Telegram connect can never hold a reply.
+function withTimeout(promise, ms, message) {
+  let t;
+  const timeout = new Promise((_, rej) => {
+    t = setTimeout(() => rej(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
+
 function reply(sendResponse, fn) {
   Promise.resolve()
     .then(fn)
@@ -111,9 +120,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     case 'ENQUEUE':
       reply(sendResponse, async () => {
+        // Report authorization alongside the enqueue so the one-click button can
+        // tell the user "log in first" instead of a false ✓. Bounded so a stalled
+        // connect cannot hold the reply.
+        let authorized = true;
+        try {
+          authorized = await withTimeout(Telegram.isAuthorized(), 8000, 'auth timeout');
+        } catch {
+          authorized = false;
+        }
         const r = await runner.enqueueAll(msg.items, msg.tweetUrl);
         runner.processQueue('enqueue'); // fire and forget; updates stream back
-        return r;
+        return { ...r, authorized: !!authorized };
       });
       return true;
 
@@ -150,6 +168,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       reply(sendResponse, async () => {
         await runner.clearDone();
         return { queue: await runner.getQueue() };
+      });
+      return true;
+
+    case 'RESET':
+      // Drop the live Telegram client and the in-memory queue so a panel reset
+      // really resets: otherwise this worker (the single writer of `queue`, and
+      // holder of the live GramJS client) re-persists its queue on the next
+      // heartbeat and the "cleared" session comes back.
+      reply(sendResponse, async () => {
+        await Telegram.logout().catch(() => {});
+        runner.clearAll();
+        return { ok: true };
       });
       return true;
 

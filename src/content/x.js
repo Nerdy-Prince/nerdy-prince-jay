@@ -13,7 +13,6 @@
 
 const BTN_CLASS = 'np-bridge-btn';
 const HOLDER_CLASS = 'np-bridge-holder';
-const seen = new WeakSet();
 
 // Guard against double injection (the service worker re-injects into open tabs
 // after a reload). Without this, each re-inject would add a second button.
@@ -74,7 +73,14 @@ async function sendMsgRetry(message, tries = 2, timeoutMs = 30000) {
 
 /* ------------------------------ discovery ------------------------------ */
 function tweetUrlOf(article) {
-  const link = article.querySelector('a[href*="/status/"]');
+  // Prefer the tweet's OWN permalink (the timestamp inside its header). On a
+  // quote/reply tweet, the first `a[href*="/status/"]` in the article is often
+  // the QUOTED tweet's link, which would attribute the outer media to the wrong
+  // tweet. `[data-testid="User-Name"]` time link is the outer tweet's own.
+  const own =
+    article.querySelector('a[href*="/status/"] time')?.closest('a[href*="/status/"]') ||
+    article.querySelector('[data-testid="User-Name"] a[href*="/status/"]');
+  const link = own || article.querySelector('a[href*="/status/"]');
   if (!link) return null;
   try {
     const u = new URL(link.href, location.origin);
@@ -133,6 +139,9 @@ function makeButton() {
   const btn = document.createElement('button');
   btn.className = BTN_CLASS;
   btn.type = 'button';
+  btn.dir = 'rtl';
+  btn.lang = 'fa';
+  btn.setAttribute('aria-label', 'افزودن به تلگرام');
   btn.innerHTML = `
     <span class="np-ico">
       <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
@@ -226,8 +235,22 @@ async function addToTelegram(btn) {
       setError(btn, 'افزودن نشد — دوباره بزن');
       return;
     }
-    const n = resp?.queued ?? media.length;
-    setDone(btn, n > 1 ? `${n} گیف به صف اضافه شد ✓` : 'به صف اضافه شد ✓');
+    const added = typeof resp?.queued === 'number' ? resp.queued : media.length;
+    const skipped = resp?.skipped || 0;
+    if (resp && resp.authorized === false) {
+      // Enqueued but not signed in: tell the truth instead of a false ✓.
+      setError(btn, 'اول در پنل وارد تلگرام شو');
+      return;
+    }
+    if (added === 0 && skipped > 0) {
+      setDone(btn, 'قبلاً در صف بود ✓');
+      return;
+    }
+    if (skipped > 0) {
+      setDone(btn, `${added} افزوده · ${skipped} تکراری ✓`);
+      return;
+    }
+    setDone(btn, added > 1 ? `${added} گیف به صف اضافه شد ✓` : 'به صف اضافه شد ✓');
   } catch (err) {
     handleErr(btn, err);
   }
@@ -246,26 +269,50 @@ function handleErr(btn, err) {
 }
 
 /* -------------------------------- scan --------------------------------- */
-function scan() {
-  document.querySelectorAll('article').forEach((article) => {
-    if (seen.has(article)) return;
-    const hasMedia =
-      article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') ||
-      hasAnimatedThumb(article);
-    if (!hasMedia) return;
+// X is a React SPA: it reconciles the DOM in place, so an <article> element can
+// survive a re-render while the button we injected into it is removed. A
+// WeakSet of "seen" articles therefore lost the button permanently on the next
+// re-render (the element object is unchanged, so it is skipped forever). We
+// instead RE-ASSERT: an article is done only while its holder is still in the
+// DOM; if the holder is gone, we re-inject. This is idempotent (never two
+// buttons) and self-healing.
+function ensureButton(article) {
+  const hasMedia =
+    article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') ||
+    hasAnimatedThumb(article);
+  if (!hasMedia) return;
+  // Already injected and still attached → nothing to do.
+  if (article.querySelector(`.${HOLDER_CLASS}`)) return;
+  // Clean up an orphaned holder that somehow stayed without the button.
+  article.querySelectorAll(`.${HOLDER_CLASS}`).forEach((h) => h.remove());
 
-    const anchor = mediaAnchorOf(article);
-    if (!anchor) return;
-    seen.add(article);
+  const anchor = mediaAnchorOf(article);
+  if (!anchor) return;
 
-    const holder = document.createElement('div');
-    holder.className = HOLDER_CLASS;
-    holder.appendChild(makeButton());
-    anchor.parentElement?.insertBefore(holder, anchor.nextSibling);
-  });
+  const holder = document.createElement('div');
+  holder.className = HOLDER_CLASS;
+  holder.appendChild(makeButton());
+  anchor.parentElement?.insertBefore(holder, anchor.nextSibling);
 }
 
-const obs = new MutationObserver(() => scan());
+function scan() {
+  document.querySelectorAll('article').forEach(ensureButton);
+}
+
+// Debounce: this observer fires on every DOM mutation in a busy timeline, and
+// scan() runs a querySelectorAll('article') sweep. Coalescing bursts keeps the
+// page responsive without missing renders (the sweep is idempotent).
+let scanScheduled = false;
+function scheduleScan() {
+  if (scanScheduled) return;
+  scanScheduled = true;
+  setTimeout(() => {
+    scanScheduled = false;
+    scan();
+  }, 200);
+}
+
+const obs = new MutationObserver(() => scheduleScan());
 obs.observe(document.body, { childList: true, subtree: true });
 scan();
 
