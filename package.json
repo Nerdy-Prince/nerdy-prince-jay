@@ -1,6 +1,6 @@
 {
   "name": "nerdy-prince-x-telegram-gif-bridge",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "Nerdy Prince — Chrome extension that sends GIFs from X straight to your Telegram saved-GIF collection.",
@@ -11,6 +11,7 @@
     "smoke": "node scripts/smoke.mjs",
     "test": "node scripts/x-extract-test.mjs && node scripts/dom-check.mjs && node scripts/bugfix-test.mjs && node scripts/dedupe-test.mjs && node scripts/queue-tidy-test.mjs && node scripts/gif-flow-test.mjs && node scripts/quiet-test.mjs && node scripts/download-test.mjs && node scripts/persistence-test.mjs && node scripts/storage-proxy-test.mjs && node scripts/sw-test.mjs && node scripts/mp4-test.mjs && node scripts/abort-reset-test.mjs",
     "dist": "npm run icons && npm run build",
+    "verify": "node scripts/e2e-verify.mjs && node scripts/overlay-verify.mjs && node scripts/reinject-verify.mjs && node scripts/quiet-verify.mjs",
     "zip": "cd dist && zip -r -FS ../nerdy-prince-x-telegram.zip ."
   },
   "devDependencies": {

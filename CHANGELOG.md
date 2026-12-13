@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented here.
 
+## [1.4.0] — 2026-12-13
+
+### Changed
+- **The on-page control is now tiny, minimal, and ON the video** (its top-left
+  corner) instead of a full-width «افزودن به تلگرام» row under the tweet. It is
+  a compact orange pill that shows just the paper-plane until you hover it, then
+  it unfolds its label. The old inline chip remains only as a fallback for the
+  rare tweet that has an animated thumbnail but no `<video>` yet.
+- **It can be made to disappear.** A little eye next to the pill folds the whole
+  control into a faint dot, and the choice is remembered per browser (like the
+  sibling Magpie extension): every tab follows it live.
+- **Deliberately styled to never be confused with Magpie.** Magpie's buttons are
+  dark-glass, purple-accented and sit at the video's BOTTOM corners; this control
+  is orange (the Nerdy Prince brand), pill-shaped, and rides the TOP-LEFT corner.
+
+### Fixed
+- **The chip was unclickable before the video had a box.** A `<video>` that
+  reports `0×0` (before its first frame, or if X gives it no size) left the
+  control `pointer-events:none`. Placement now falls back to the nearest sized
+  ancestor, so the control is always clickable.
+- **A click could hang for seconds before queueing.** Even when the page already
+  handed us real `video.twimg.com` URLs, the extractor still awaited a network
+  syndication round-trip first. DOM candidates are now returned immediately and
+  the network fallbacks are bounded to 6s each — they only run when the DOM
+  found nothing.
+- **The control could vanish on X's SPA re-renders or in fullscreen.** The host
+  is now re-homed every animation frame into whichever element is actually
+  painted (the fullscreen element while fullscreen), so it is never orphaned.
+
 ## [1.3.3] — 2026-12-11
 
 ### Fixed
