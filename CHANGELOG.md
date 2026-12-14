@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [1.5.1] — 2026-12-14
+
+### Fixed
+- **A video inside a quote-tweet (or a tweet that embeds another) was not
+  detected** — the button said «گیفی پیدا نشد». On X's current DOM a quoted
+  tweet is rendered as a **nested `<article>`**, so asking the outer article for
+  its first `video`/`/status/` link picked the *quoted* tweet's media and paired
+  it with the *outer* tweet's id — and the outer tweet has no media, so
+  extraction came back empty. Media is now attributed to the article that
+  actually **owns** it (`video.closest('article')`), so the button targets the
+  tweet that really has the video. The same fix stops a quoted tweet's thumbnail
+  from being mistaken for the outer tweet's media.
+
 ## [1.5.0] — 2026-12-14
 
 ### Changed

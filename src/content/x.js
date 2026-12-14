@@ -95,14 +95,17 @@ async function sendMsgRetry(message, tries = 2, timeoutMs = 30000) {
 
 /* ------------------------------ discovery ------------------------------ */
 function tweetUrlOf(article) {
-  // Prefer the tweet's OWN permalink (the timestamp inside its header). On a
-  // quote/reply tweet, the first `a[href*="/status/"]` in the article is often
-  // the QUOTED tweet's link, which would attribute the outer media to the wrong
-  // tweet. `[data-testid="User-Name"]` time link is the outer tweet's own.
-  const own =
-    article.querySelector('a[href*="/status/"] time')?.closest('a[href*="/status/"]') ||
-    article.querySelector('[data-testid="User-Name"] a[href*="/status/"]');
-  const link = own || article.querySelector('a[href*="/status/"]');
+  if (!article) return null;
+  // Only consider links THIS tweet owns. A tweet that quotes (or links) another
+  // shows the quoted tweet as a NESTED <article>, and the first `/status/` link
+  // in the outer article can be the nested tweet's — which would attribute the
+  // quoted media to the outer tweet and make extraction find nothing
+  // («گیفی پیدا نشد»). So we drop any link that lives inside a deeper article,
+  // then prefer the tweet's own permalink (the one wrapping its <time>).
+  const links = [...article.querySelectorAll('a[href*="/status/"]')].filter(
+    (a) => a.closest('article') === article,
+  );
+  const link = links.find((a) => a.querySelector('time')) || links[0];
   if (!link) return null;
   try {
     const u = new URL(link.href, location.origin);
@@ -114,15 +117,29 @@ function tweetUrlOf(article) {
 }
 
 function hasAnimatedThumb(article) {
-  return !!article.querySelector(
+  // Only the article's OWN animated thumbnail counts — a thumbnail inside a
+  // quoted (nested) tweet belongs to that tweet, not this one.
+  return [...article.querySelectorAll(
     'img[src*="tweet_video_thumb"], img[src*="amplify_video_thumb"]',
-  );
+  )].some((img) => img.closest('article') === article);
+}
+
+// The nearest <article> that actually OWNS an element. For a <video> inside a
+// quoted tweet this is the quoted tweet, so the media is attributed correctly.
+function owningArticleOf(el) {
+  return el.closest('article');
+}
+
+// Only the videos this article OWNS (not ones rendered inside a quoted tweet).
+function ownVideosOf(article) {
+  return [...article.querySelectorAll('video')].filter((v) => v.closest('article') === article);
 }
 
 function domCandidatesOf(article) {
   const out = [];
   const seenUrls = new Set();
   article.querySelectorAll('video').forEach((v) => {
+    if (v.closest('article') !== article) return; // belongs to a quoted tweet
     const cands = new Set();
     const add = (u) => {
       if (u && !u.startsWith('blob:') && !u.startsWith('data:')) cands.add(u);
@@ -775,12 +792,15 @@ function paintInline() {
 // video is done only while its overlay still exists; otherwise we (re)attach.
 // Idempotent (never twice) and self-healing.
 function ensureArticle(article) {
-  const video = article.querySelector('video');
-  if (video) {
+  // Build the overlay for every video THIS article owns, bound to the article
+  // that actually contains the video (so a quoted tweet's video gets a button
+  // attributed to the quoted tweet — not to the outer one, which owns no media).
+  ownVideosOf(article).forEach((video) => {
     if (!overlays.has(video) && overlays.size < MAX_VIDEOS) makeOverlay(video, article);
-    return;
-  }
-  if (hasAnimatedThumb(article)) ensureInlineFallback(article);
+  });
+  // Inline fallback only when there is no owned video and this article has its
+  // own animated thumbnail.
+  if (!ownVideosOf(article).length && hasAnimatedThumb(article)) ensureInlineFallback(article);
 }
 
 function scan() {

@@ -219,6 +219,55 @@ chk(restored === false, 'clicking the eye again restores and persists "shown"');
   await vp.close();
 }
 
+// 8) a tweet that QUOTES another tweet: the button must target the INNER tweet
+// (which owns the video), and enqueue it with the inner id — not the outer one.
+{
+  const quote = `<!doctype html><html><body style="margin:0">
+    <article id="outer" style="width:680px">
+      <a href="/Lancer/status/111"><time>2h</time></a>
+      <p style="margin:6px 0">look at this</p>
+      <article id="inner">
+        <a href="/Lilith/status/222"><time>5h</time></a>
+        <div data-testid="videoComponent" style="width:640px;height:360px">
+          <video style="width:640px;height:360px" poster="https://pbs.twimg.com/amplify_video_thumb/222/img/x.jpg">
+            <source src="https://video.twimg.com/amplify_video/222/vid/avc1/640x360/m.mp4" type="video/mp4">
+          </video>
+        </div>
+      </article>
+    </article></body></html>`;
+  const qp = await ctx.newPage();
+  // Record which tweet id the content script asks us to extract.
+  let askedTweetUrl = null;
+  await qp.route('https://x.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: quote }));
+  await qp.route('https://cdn.syndication.twimg.com/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id_str: '222', mediaDetails: [] }) }));
+  await qp.route('https://api.fxtwitter.com/**', (r) => r.fulfill({ status: 404, body: 'no' }));
+  await qp.goto('https://x.com/Lancer/status/111', { waitUntil: 'domcontentloaded' });
+  await qp.waitForTimeout(1500);
+
+  // Exactly ONE button (on the inner quoted video), not one per article.
+  chk(await qp.locator('[data-np-bridge-host]').count() === 1, 'quote tweet: exactly one control, on the video');
+  chk(await qp.locator('.np-bridge-btn').count() === 1, 'quote tweet: exactly one button');
+
+  // Intercept the outbound EXTRACT_TWEET to read the tweetUrl it chose.
+  await sw.evaluate(() => {
+    globalThis.__npSeenExtract = [];
+    chrome.runtime.onMessage.addListener((m) => {
+      if (m && m.type === 'EXTRACT_TWEET') globalThis.__npSeenExtract.push(m.tweetUrl || null);
+      return false;
+    });
+  });
+  await qp.locator('.np-bridge-btn').first().click({ force: true });
+  await qp.waitForTimeout(2500);
+  askedTweetUrl = (await sw.evaluate(() => globalThis.__npSeenExtract || []))[0] || null;
+  chk(/\/222(\b|\/|$)/.test(String(askedTweetUrl)), `quote tweet: extraction targets the INNER tweet (got ${askedTweetUrl})`);
+  chk(!/\/111(\b|\/|$)/.test(String(askedTweetUrl)), 'quote tweet: never targets the outer (media-less) tweet');
+
+  // And a clip really lands in the queue.
+  const q = await sw.evaluate(async () => (await chrome.storage.local.get('queue')).queue || []);
+  chk(q.length >= 1, 'quote tweet: the quoted video was queued');
+  await qp.close();
+}
+
 console.log(`\n${fail === 0 ? 'ALL OVERLAY CHECKS PASSED' : 'OVERLAY FAILURES: ' + fail} (${pass} passed)`);
 await ctx.close();
 process.exit(fail === 0 ? 0 : 1);
