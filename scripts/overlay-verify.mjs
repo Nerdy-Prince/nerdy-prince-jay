@@ -57,6 +57,22 @@ const geo = await xp.evaluate(() => {
 });
 chk(geo.vw >= 150 && geo.overlap, 'the control is welded to the video box (not below it)');
 
+// It is anchored IN the content (position:absolute), not a lagging fixed layer.
+const pos = await xp.evaluate(() => {
+  const h = document.querySelector('[data-np-bridge-host]');
+  return getComputedStyle(h).position;
+});
+chk(pos === 'absolute', 'the control is content-anchored (absolute), not a lagging fixed layer');
+
+// The host is inside the same scroll flow as the video (an ancestor subtree),
+// so the browser scrolls them together with no per-frame JS.
+const sameFlow = await xp.evaluate(() => {
+  const v = document.querySelector('article video');
+  const h = document.querySelector('[data-np-bridge-host]');
+  return h.parentElement.contains(v) || v.parentElement.contains(h) || h.parentElement === v.parentElement;
+});
+chk(sameFlow, 'the host lives in the video\'s own subtree (native scroll, no lag)');
+
 // Colour is orange (brand), NOT Magpie's dark glass.
 const bg = await xp.evaluate(() => {
   const btn = document.querySelector('[data-np-bridge-host]').shadowRoot.querySelector('.np-bridge-btn');
@@ -167,6 +183,40 @@ chk(restored === false, 'clicking the eye again restores and persists "shown"');
   if (ok && ok.req !== 'ok') console.log('    (fullscreen rejected:', ok.req, ')');
   chk(ok && typeof ok === 'object' ? ok.inBox : ok, 'the control re-homes inside the fullscreen element');
   await fp.close();
+}
+
+// 7) visibility gate: the control fades out unless the video is basically
+// filling the view (so it never lingers over a half-scrolled video).
+{
+  const tall = `<!doctype html><html><body style="margin:0">
+    <div style="height:200px"></div>
+    <article><a href="/u/status/700"><time>t</time></a>
+      <div data-testid="videoComponent" style="width:640px;height:360px">
+        <video style="width:640px;height:360px">
+        <source src="https://video.twimg.com/tweet_video/700.mp4"></video></div></article>
+    <div style="height:2000px"></div></body></html>`;
+  const vp = await ctx.newPage();
+  await vp.setViewportSize({ width: 800, height: 700 });
+  await vp.route('https://x.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: tall }));
+  await vp.goto('https://x.com/u/status/700', { waitUntil: 'domcontentloaded' });
+  await vp.waitForTimeout(1200);
+  const showOf = () => vp.evaluate(() => {
+    const h = document.querySelector('[data-np-bridge-host]');
+    return h && h.shadowRoot.querySelector('.wrap').getAttribute('data-visible');
+  });
+  // Video is 360 tall in a 700 viewport → 100% visible → shown.
+  await vp.evaluate(() => window.scrollTo(0, 200));
+  await vp.waitForTimeout(600);
+  chk((await showOf()) === '1', 'the control is shown while the video fits the view');
+  // Scroll so only ~half the video is on screen → hidden.
+  await vp.evaluate(() => window.scrollTo(0, 560));
+  await vp.waitForTimeout(700);
+  chk((await showOf()) === '0', 'the control is hidden once the video is half scrolled away');
+  // Scroll back → shown again.
+  await vp.evaluate(() => window.scrollTo(0, 200));
+  await vp.waitForTimeout(700);
+  chk((await showOf()) === '1', 'the control returns when the video is back in view');
+  await vp.close();
 }
 
 console.log(`\n${fail === 0 ? 'ALL OVERLAY CHECKS PASSED' : 'OVERLAY FAILURES: ' + fail} (${pass} passed)`);

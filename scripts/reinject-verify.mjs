@@ -13,8 +13,8 @@ let pass=0,fail=0; const chk=(c,m)=>{ if(c){pass++;console.log('  ✓',m)} else 
 const ctx=await chromium.launchPersistentContext(PROFILE,{executablePath:chromePath,headless:false,args:[`--disable-extensions-except=${EXT}`,`--load-extension=${EXT}`,'--no-first-run','--no-default-browser-check']});
 const sw=ctx.serviceWorkers()[0]||await ctx.waitForEvent('serviceworker',{timeout:20000});
 const extId=new URL(sw.url()).host;
-const html=`<!doctype html><html><body><article><a href="/u/status/1"><time>t</time></a>
-<div data-testid="videoComponent"><video poster="https://pbs.twimg.com/tweet_video_thumb/A.jpg">
+const html=`<!doctype html><html><body style="margin:0"><article><a href="/u/status/1"><time>t</time></a>
+<div data-testid="videoComponent" style="width:640px;height:360px"><video style="width:640px;height:360px" poster="https://pbs.twimg.com/tweet_video_thumb/A.jpg">
 <source src="https://video.twimg.com/tweet_video/1.mp4" type="video/mp4"></video></div></article></body></html>`;
 const xp=await ctx.newPage();
 await xp.route('https://x.com/**', r=>r.fulfill({status:200,contentType:'text/html',body:html}));

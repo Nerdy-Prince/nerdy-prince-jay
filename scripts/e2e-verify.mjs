@@ -23,9 +23,9 @@ const st = await panel.evaluate(()=>new Promise(res=>{chrome.runtime.sendMessage
 chk(st&&st.ok===true&&Array.isArray(st.queue), 'STATE works (offscreen alive + storage proxy OK)');
 
 // 2) one-click on a fixture X page enqueues exactly once and dedups a 2nd click
-const html=`<!doctype html><html><body><article>
+const html=`<!doctype html><html><body style="margin:0"><article>
   <a href="/u/status/100"><time>t</time></a>
-  <div data-testid="videoComponent"><video poster="https://pbs.twimg.com/tweet_video_thumb/A.jpg">
+  <div data-testid="videoComponent" style="width:640px;height:360px"><video style="width:640px;height:360px" poster="https://pbs.twimg.com/tweet_video_thumb/A.jpg">
   <source src="https://video.twimg.com/tweet_video/100.mp4" type="video/mp4"></video></div>
 </article></body></html>`;
 const xp=await ctx.newPage();

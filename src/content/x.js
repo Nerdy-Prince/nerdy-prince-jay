@@ -13,11 +13,17 @@
 // which sit at the video's bottom corners. Different colour, different corner,
 // different shape (a pill that folds into a dot).
 //
-// POSITIONING: each video gets a zero-size, `position:fixed` host welded to the
-// video's `getBoundingClientRect()` and refreshed on requestAnimationFrame — so
-// it rides the picture through scroll, re-render, resize and fullscreen instead
-// of drifting away. Rendering happens inside an OPEN SHADOW ROOT, so X's
-// stylesheet can never restyle our button (and we never leak styles onto X).
+// POSITIONING: each video gets a host welded to the video's box as an
+// `position:absolute` child of the video's nearest positioned ancestor — i.e.
+// *inside the page content*. Both the video and the control are therefore part
+// of the same scroll flow, so the browser scrolls them together natively with no
+// per-frame JS: it cannot lag behind the picture on a fast scroll the way a
+// `position:fixed` overlay did. Geometry is recomputed only when the layout can
+// change (resize, mutation, fullscreen), expressed relative to the anchor so it
+// is scroll-invariant. The control also fades out unless the video is basically
+// filling the view (≥85% coverage), so it never lingers over a half-scrolled
+// video. Rendering happens inside an OPEN SHADOW ROOT, so X's stylesheet can
+// never restyle our button (and we never leak styles onto X).
 //
 // NOTE on reloads: when the extension is reloaded, the copy of THIS script still
 // running in an already-open X tab is orphaned ("Extension context invalidated")
@@ -280,17 +286,46 @@ function persistHidden(value) {
 const MIN_W = 150; // a video smaller than this is a thumbnail, not worth a chip
 const MIN_H = 96;
 const MAX_VIDEOS = 24;
+// The video must cover at least this fraction of what could be on screen to earn
+// the control: ≥85% of the video when it is smaller than the window, or ≥85% of
+// the window when the video is bigger than it. Below this the control fades out —
+// one lingering over a half-scrolled-away video looked cheap.
+const MIN_COVERAGE = 0.85;
+const THRESHOLDS = Array.from({ length: 21 }, (_, i) => i / 20);
 
 const overlays = new Map(); // <video> -> { host, root, wrap, btn, eye, txt, article }
-let rafId = 0;
+
+// The nearest ancestor that can serve as the containing block for an absolutely
+// positioned child, plus whether we had to fall back to the document root (in
+// which case the containing block is the initial containing block and offsets
+// are simply document coordinates). Keeping the host inside this ancestor's flow
+// means the browser scrolls the video and our control together natively — no
+// per-frame JS, so it can never lag behind the picture on a fast scroll.
+function findAnchor(video) {
+  let el = video.parentElement;
+  while (el && el !== document.documentElement) {
+    try {
+      if (getComputedStyle(el).position !== 'static') return { el, root: false };
+    } catch {
+      /* ignore */
+    }
+    el = el.parentElement;
+  }
+  return { el: document.body || document.documentElement, root: true };
+}
 
 function makeOverlay(video, article) {
+  const found = findAnchor(video);
+  const baseAnchor = found.el;
+  const baseRoot = found.root;
+
   const host = document.createElement('div');
   host.setAttribute(HOST_ATTR, '');
-  // Zero-size, fixed frame pinned to the video's viewport box; `all:initial`
-  // shields it from every page rule. place() sets its rect each frame.
+  // An absolutely-positioned frame welded to the video's box *inside the page
+  // content*; `all:initial` shields it from every page rule. measure() sets its
+  // box from the video's rectangle relative to the anchor (scroll-invariant).
   host.style.cssText =
-    'all:initial;position:fixed;top:0;left:0;width:0;height:0;pointer-events:none;z-index:2147483001;';
+    'all:initial;position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483001;';
 
   const root = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
@@ -330,6 +365,9 @@ function makeOverlay(video, article) {
   const entry = {
     video,
     article,
+    baseAnchor,
+    baseRoot,
+    anchor: baseAnchor,
     host,
     root,
     wrap,
@@ -338,6 +376,8 @@ function makeOverlay(video, article) {
     txt: btn.querySelector('.txt'),
     ico: btn.querySelector('.ico'),
     resets: 0,
+    io: null,
+    ro: null,
   };
 
   // The controls live in their own shadow host, so a press never reaches X's
@@ -357,16 +397,32 @@ function makeOverlay(video, article) {
 
   overlays.set(video, entry);
 
-  // Fullscreen renders only the fullscreen element's own subtree, so a fixed
-  // host parked on <body> would vanish there. Follow it in/out.
+  // Insert the host into the same content flow as the video.
   const parent =
     document.fullscreenElement && document.fullscreenElement.contains(video)
       ? document.fullscreenElement
-      : document.body;
+      : baseAnchor;
   parent.appendChild(host);
 
-  place(entry);
-  schedule();
+  // IO is only a *trigger*; measure() computes the real coverage (IO's own ratio
+  // is relative to the video, which is wrong for a video larger than the window).
+  try {
+    entry.io = new IntersectionObserver(() => measure(entry), { threshold: THRESHOLDS });
+    entry.io.observe(video);
+  } catch {
+    /* older engine — the safety interval keeps it correct */
+  }
+  try {
+    if (typeof ResizeObserver === 'function') {
+      entry.ro = new ResizeObserver(() => measure(entry));
+      entry.ro.observe(video);
+      if (baseAnchor && baseAnchor.nodeType === 1) entry.ro.observe(baseAnchor);
+    }
+  } catch {
+    /* ignore */
+  }
+
+  measure(entry);
   return entry;
 }
 
@@ -378,87 +434,125 @@ function paintHidden(entry) {
   entry.eye.setAttribute('aria-pressed', hidden ? 'true' : 'false');
 }
 
-function place(entry) {
+/** Move the host under whichever element is actually being painted. */
+function ensureAnchor(entry) {
+  const v = entry.video;
+  const want =
+    document.fullscreenElement && document.fullscreenElement.contains(v)
+      ? document.fullscreenElement
+      : (entry.anchor && entry.anchor.isConnected ? entry.anchor : entry.baseAnchor);
+  if (!want || !want.isConnected) return;
+  // Re-attach when the host was torn out (a React re-render that keeps the
+  // <video> but drops our node) or when fullscreen re-homed us.
+  if (entry.anchor !== want || !entry.host.isConnected) {
+    entry.anchor = want;
+    want.appendChild(entry.host);
+  }
+}
+
+/**
+ * Recompute the host's box and whether the control deserves to be on screen.
+ * Geometry is relative to the anchor (not the viewport), so it stays valid
+ * through scrolling and only needs updating when the layout genuinely changes.
+ */
+function measure(entry) {
   const v = entry.video;
   if (!v.isConnected) {
     destroy(entry);
     return;
   }
-  // Re-home every frame if needed: this recovers BOTH when a React re-render
-  // rips our host out while the video survives, AND when the page enters/leaves
-  // fullscreen (fullscreen paints only the fullscreen element's own subtree).
-  const want =
-    document.fullscreenElement && document.fullscreenElement.contains(v)
-      ? document.fullscreenElement
-      : document.body;
-  if (entry.host.parentNode !== want) want.appendChild(entry.host);
+  ensureAnchor(entry);
+  const anchor = entry.anchor;
 
   // A <video> can report 0×0 before its first frame (or if X gives it no size).
-  // Fall back to the nearest ancestor that DOES have a box so the control is
-  // still placed and clickable instead of silently hidden.
-  let r = v.getBoundingClientRect();
-  if (r.width < 1 || r.height < 1) {
+  // Fall back to the nearest ancestor that has a box so we never place a 0-size
+  // host (which would make the control unclickable).
+  let vr = v.getBoundingClientRect();
+  if (vr.width < 1 || vr.height < 1) {
     let p = v.parentElement;
-    while (p && p !== document.body && (p.getBoundingClientRect().width < 1 || p.getBoundingClientRect().height < 1)) {
-      p = p.parentElement;
-    }
-    if (p) r = p.getBoundingClientRect();
+    while (p && p !== document.body && p.getBoundingClientRect().width < 1) p = p.parentElement;
+    if (p) vr = p.getBoundingClientRect();
   }
-  const viewportH = window.innerHeight || 0;
-  const viewportW = window.innerWidth || 0;
-  const visible =
-    r.width >= MIN_W &&
-    r.height >= MIN_H &&
-    r.bottom > 0 &&
-    r.top < viewportH &&
-    r.right > 0 &&
-    r.left < viewportW &&
-    getComputedStyle(v).visibility !== 'hidden';
 
-  entry.wrap.setAttribute('data-visible', visible ? '1' : '0');
-  if (!visible) return;
+  let visibleStyle = true;
+  try {
+    visibleStyle = getComputedStyle(v).visibility !== 'hidden';
+  } catch {
+    /* ignore */
+  }
+  const big = vr.width >= MIN_W && vr.height >= MIN_H && visibleStyle;
+  const show = big && !document.hidden && coverageOf(vr) >= MIN_COVERAGE;
 
-  entry.host.style.top = `${Math.round(r.top)}px`;
-  entry.host.style.left = `${Math.round(r.left)}px`;
-  entry.host.style.width = `${Math.round(r.width)}px`;
-  entry.host.style.height = `${Math.round(r.height)}px`;
+  if (anchor && anchor.isConnected) {
+    let left, top;
+    if (entry.baseRoot && anchor === entry.baseAnchor) {
+      // Containing block is the initial containing block: offsets are document
+      // coordinates (scroll + viewport), independent of the body's margin.
+      left = Math.round(vr.left + (window.scrollX || 0));
+      top = Math.round(vr.top + (window.scrollY || 0));
+    } else {
+      const ar = anchor.getBoundingClientRect();
+      left = Math.round(vr.left - ar.left + anchor.scrollLeft - anchor.clientLeft);
+      top = Math.round(vr.top - ar.top + anchor.scrollTop - anchor.clientTop);
+    }
+    const w = Math.round(vr.width);
+    const h = Math.round(vr.height);
+    const s = entry.host.style;
+    if (entry._l !== left) s.left = left + 'px';
+    if (entry._t !== top) s.top = top + 'px';
+    if (entry._w !== w) s.width = w + 'px';
+    if (entry._h !== h) s.height = h + 'px';
+    entry._l = left;
+    entry._t = top;
+    entry._w = w;
+    entry._h = h;
+  }
+
+  const want = show ? '1' : '0';
+  if (entry.wrap.getAttribute('data-visible') !== want) entry.wrap.setAttribute('data-visible', want);
+}
+
+/** How much of what could be on screen is actually covered by the video. */
+function coverageOf(vr) {
+  const vw = window.innerWidth || 0;
+  const vh = window.innerHeight || 0;
+  if (vw <= 0 || vh <= 0 || vr.width <= 0 || vr.height <= 0) return 0;
+  const w = Math.max(0, Math.min(vr.right, vw) - Math.max(vr.left, 0));
+  const h = Math.max(0, Math.min(vr.bottom, vh) - Math.max(vr.top, 0));
+  const denom = Math.min(vr.width * vr.height, vw * vh);
+  return denom > 0 ? (w * h) / denom : 0;
+}
+
+function measureAll() {
+  for (const entry of [...overlays.values()]) measure(entry);
 }
 
 function destroy(entry) {
   clearTimeout(entry.resets);
+  try {
+    entry.io?.disconnect();
+    entry.ro?.disconnect();
+  } catch {
+    /* ignore */
+  }
   entry.host.remove();
   overlays.delete(entry.video);
 }
 
-function schedule() {
-  if (rafId || document.hidden) return;
-  rafId = requestAnimationFrame(tick);
-}
-
-function tick() {
-  rafId = 0;
-  for (const entry of [...overlays.values()]) place(entry);
-  if (overlays.size) schedule();
-}
-
-// A video can be moved to a new parent or the page can enter fullscreen; re-home
-// every host so it is always inside the element that is actually painted.
-function rehomeAll() {
-  for (const entry of overlays.values()) {
-    const want =
-      document.fullscreenElement && document.fullscreenElement.contains(entry.video)
-        ? document.fullscreenElement
-        : document.body;
-    if (entry.host.parentNode !== want) want.appendChild(entry.host);
-    place(entry);
-  }
-  schedule();
-}
-
-document.addEventListener('fullscreenchange', rehomeAll, true);
-window.addEventListener('resize', schedule, { passive: true });
-window.addEventListener('scroll', schedule, { passive: true, capture: true });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
+// NOTE: no `scroll` listener repositions anything — anchoring inside the content
+// means scrolling needs no JS at all. We only re-measure on layout/visibility
+// changes, plus a slow safety net for exotic scrollers.
+document.addEventListener('fullscreenchange', measureAll, true);
+window.addEventListener('resize', measureAll, { passive: true });
+window.addEventListener('load', measureAll);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { measureAll(); scheduleScan(); } });
+["play", "playing", "loadedmetadata", "resize"].forEach((evt) =>
+  document.addEventListener(evt, (e) => {
+    const t = e.target;
+    if (t && t.tagName === 'VIDEO' && overlays.has(t)) measure(overlays.get(t));
+    measureAll();
+  }, true));
+setInterval(() => { if (!document.hidden) measureAll(); }, 250);
 
 /* -------------------------------- states -------------------------------- */
 function setState(entry, state, text, ico) {
@@ -710,7 +804,7 @@ function scheduleScan() {
 const obs = new MutationObserver(() => scheduleScan());
 obs.observe(document.documentElement, { childList: true, subtree: true });
 scan();
-schedule();
+measureAll();
 
 // Re-scan when the page becomes visible again (SPA navigations, tab switches).
 document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleScan(); });

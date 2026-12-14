@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented here.
 
+## [1.5.0] — 2026-12-14
+
+### Changed
+- **The project is now named _Jay_** (it was the unwieldy "X → Telegram GIF
+  Bridge"). Like its sibling [_Magpie_](https://github.com/Nerdy-Prince/nerdy-prince-magpie),
+  a jay is a small, quick corvid that collects things. The display name, side
+  panel, locale strings and repository all use it now.
+- **The on-video control no longer lags the picture on a fast scroll.** It was a
+  `position:fixed` layer whose box was rewritten every animation frame, which
+  composites apart from the page and fell a frame behind while scrolling. It is
+  now anchored with `position:absolute` *inside the page content* (as a child of
+  the video's nearest positioned ancestor), so the browser scrolls the video and
+  the control together natively — zero per-frame JS, zero lag. Geometry is
+  expressed relative to the anchor and only recomputed when the layout changes.
+- **The control now only appears when it is wanted.** It fades out unless the
+  video is basically filling the view (≥85% coverage), so it never lingers over
+  a half-scrolled-away video. A cheap `IntersectionObserver` trigger plus a
+  safety interval drive the check; the geometry write is skipped unless a value
+  actually changed.
+- The control is re-attached if a re-render tears its host out (self-healing),
+  and re-homed into the fullscreen element while fullscreen.
+
 ## [1.4.0] — 2026-12-13
 
 ### Changed

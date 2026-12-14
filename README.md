@@ -1,6 +1,15 @@
-# Nerdy Prince — X → Telegram GIF Bridge
+# Jay — X → Telegram GIFs
 
-> گیف‌های X (توییتر) را با **یک کلیک** مستقیم به مجموعهٔ **GIFهای ذخیره‌شدهٔ** اکانت تلگرامت اضافه می‌کند.
+> **Jay** گیف‌های X (توییتر) را با **یک کلیک** مستقیم به مجموعهٔ **GIFهای ذخیره‌شدهٔ** اکانت تلگرامت اضافه می‌کند.
+
+<p align="center">
+  <img alt="Jay" src="assets/icons/icon128.png" width="96" height="96">
+</p>
+
+<p align="center">
+  <strong>Jay</strong> — نامش را از پرندهٔ جِی (Jay) گرفته‌ایم، هم‌خانوادهٔ <a href="https://github.com/Nerdy-Prince/nerdy-prince-magpie">Magpie</a>:
+  کوچک، سریع و کلکسیونر.
+</p>
 
 ساخته‌شده با مارک **Nerdy Prince** — یک اکستنشن Chrome (Manifest V3) با پنل کنار-صفحه و
 ویزارد راهنمای قدم‌به‌قدم. اتصال به تلگرام از طریق پروتکل رسمی **MTProto**
@@ -86,8 +95,10 @@ node build.mjs               # خروجی کامل در dist/
 ---
 
 ## استفاده روزمره
-- در `x.com` زیر هر ویدیو/گیف یک دکمهٔ **«افزودن به تلگرام»** ظاهر می‌شود.
+- در `x.com` روی گوشهٔ **بالا-چپ** هر ویدیو/گیف، یک کنترل کوچک نارنجی («به تلگرام») ظاهر می‌شود.
 - با یک کلیک، پنل باز می‌شود و صف انتقال با نوار پیشرفت جلو می‌رود.
+- با آیکن **چشم** کنارش می‌توانی کاملاً مخفی‌اش کنی؛ این انتخاب برای همهٔ تب‌ها یادش می‌ماند.
+- کنترل فقط وقتی ویدیو تقریباً تمامِ قاب را پر کرده باشد دیده می‌شود — روی ویدیوی نیمه‌بیرون‌رفته نمی‌ماند.
 - می‌توانی لینک توییت را هم مستقیم در پنل بچسبانی.
 
 > [!TIP]
@@ -149,7 +160,7 @@ build.mjs                        مونتاژ نهایی در dist/
 پروژه بیشتر دیده شود و به بقیه‌ای که دنبالش هستند برسد. برایت هزینه‌ای ندارد، ولی برای من
 انگیزهٔ بزرگی است.
 
-- ⭐ **استار در گیت‌هاب:** [https://github.com/Nerdy-Prince/nerdy-prince-x-telegram-gif-bridge](https://github.com/Nerdy-Prince/nerdy-prince-x-telegram-gif-bridge)
+- ⭐ **استار در گیت‌هاب:** [https://github.com/Nerdy-Prince/nerdy-prince-jay](https://github.com/Nerdy-Prince/nerdy-prince-jay)
 - 🐦 **دنبال کردن در X:** [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)
 - 💻 **بقیهٔ پروژه‌های من:** [github.com/Nerdy-Prince](https://github.com/Nerdy-Prince)
 

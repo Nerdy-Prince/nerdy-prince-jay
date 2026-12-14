@@ -1,4 +1,4 @@
-# Engineering Notes — X → Telegram GIF Bridge
+# Engineering Notes — Jay (X → Telegram GIFs)
 
 Hard-won lessons from building this extension (mostly v1.3.0 → v1.3.1). Kept for
 future me so I don't re-debug the same traps. The golden rules up top, details
