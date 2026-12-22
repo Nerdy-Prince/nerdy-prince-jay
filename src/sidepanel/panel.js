@@ -88,15 +88,25 @@ function renderQueue() {
   const bar = $('queue-toolbar');
   if (bar) {
     bar.hidden = queue.length === 0;
+    // Include errored items in the "in progress" count so a failed item is
+    // never invisible in the toolbar (it used to read "0 انجام‌شده").
     $('queue-count').textContent = activeCount
       ? `${activeCount} در جریان${doneCount ? ` · ${doneCount} انجام‌شده` : ''}`
       : `${doneCount} انجام‌شده`;
     $('btn-clear-done').hidden = doneCount === 0;
+    const retryBtn = $('btn-retry-all');
+    if (retryBtn) retryBtn.hidden = !queue.some((q) => q.state === 'error');
   }
 
   list.innerHTML = '';
   $('queue-empty').hidden = queue.length > 0;
   updateLoginBanner();
+
+  // Keep keyboard focus across live progress re-renders (the list rebuilds on
+  // every STATE broadcast; without this, the focused button disappears while
+  // you are tabbing/clicking on it).
+  const focusId = document.activeElement?.closest?.('.q-item')?.dataset?.id || null;
+  const focusClass = document.activeElement?.className || null;
 
   const items = sortedQueue();
   let lastGroup = null;
@@ -114,7 +124,7 @@ function renderQueue() {
     li.dataset.id = item.id;
     li.className = `q-item q-${item.state}`;
     const canRetry = item.state === 'error' || item.state === 'pending';
-    const showBar = item.state === 'working' || item.state === 'pending';
+    const showBar = item.state === 'working';
     // Build with nodes + textContent so a poster/url/label from X can never break
     // out of an attribute (innerHTML with interpolated URLs is an injection risk).
     const esc = (s) => String(s == null ? '' : s);
@@ -128,6 +138,8 @@ function renderQueue() {
       const img = document.createElement('img');
       img.className = 'q-thumb';
       img.alt = '';
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
       img.src = esc(item.poster);
       preview.appendChild(img);
     } else {
@@ -151,6 +163,7 @@ function renderQueue() {
     const title = document.createElement('div');
     title.className = 'q-title';
     title.textContent = item.label || 'گیف X';
+    if (item.tweetId) title.title = `توییت: ${item.tweetId}`;
     body.appendChild(title);
     const meta = document.createElement('div');
     meta.className = 'q-meta';
@@ -160,7 +173,8 @@ function renderQueue() {
       const bar = document.createElement('div');
       bar.className = 'q-bar';
       const fill = document.createElement('i');
-      fill.style.width = `${Math.round((item.progress || 0) * 100)}%`;
+      const pct = Math.max(0, Math.min(100, Math.round((item.progress || 0) * 100)));
+      fill.style.width = `${pct}%`;
       bar.appendChild(fill);
       body.appendChild(bar);
     }
@@ -192,6 +206,12 @@ function renderQueue() {
     wirePreview(li);
     list.appendChild(li);
   });
+
+  // Restore focus to the same row's control after the rebuild.
+  if (focusId && focusClass) {
+    const row = [...list.children].find((el) => el.dataset?.id === focusId);
+    row?.querySelector?.(`.${focusClass}`)?.focus?.();
+  }
 }
 
 // Hover-to-play preview videos, lazily loaded so we don't fetch every clip.
@@ -450,6 +470,8 @@ async function onLoggedIn(me) {
 /* ------------------------------- hub ------------------------------- */
 $('btn-open-x').onclick = () => chrome.tabs.create({ url: 'https://x.com/home' });
 $('btn-clear-done').onclick = () => call('CLEAR_DONE').catch(() => {});
+const retryAllBtn = $('btn-retry-all');
+if (retryAllBtn) retryAllBtn.onclick = () => call('RETRY_ALL').catch(() => {});
 
 $('btn-add-url').onclick = () => addByUrl($('inp-tweeturl').value.trim());
 $('inp-tweeturl').addEventListener('keydown', (e) => {
@@ -464,7 +486,14 @@ async function addByUrl(url) {
   }
   let domCandidates = [];
   try {
-    const [tab] = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
+    // Prefer the active tab if it is X; otherwise the first X tab.
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    let tab =
+      active && /^https:\/\/(x|twitter)\.com\//.test(active.url || '') ? active : null;
+    if (!tab) {
+      const tabs = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
+      tab = tabs[0] || null;
+    }
     if (tab?.id) {
       const resp = await chrome.tabs.sendMessage(tab.id, { type: 'HARVEST_DOM', tweetUrl: url });
       if (Array.isArray(resp)) domCandidates = resp;

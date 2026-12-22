@@ -26,12 +26,12 @@ function parseBoxes(d, start, end) {
   const boxes = [];
   let i = start;
   while (i + 8 <= end) {
-    let size = (d[i] << 24) | (d[i + 1] << 16) | (d[i + 2] << 8) | d[i + 3];
-    // >>> to unsigned
-    size = size >>> 0;
+    let size =
+      ((d[i] << 24) | (d[i + 1] << 16) | (d[i + 2] << 8) | d[i + 3]) >>> 0;
     const type = readType(d, i + 4);
     let headerSize = 8;
     if (size === 1) {
+      if (i + 16 > end) break; // truncated 64-bit header
       // 64-bit large size
       const hi =
         ((d[i + 8] << 24) | (d[i + 9] << 16) | (d[i + 10] << 8) | d[i + 11]) >>> 0;
@@ -55,6 +55,24 @@ function parseBoxes(d, start, end) {
   }
   return boxes;
 }
+
+// Find the first box of `type` that actually has enough content bytes to read
+// the fields we touch (guards against truncated/corrupt boxes in the wild).
+function findSafeBox(d, start, end, type, minContent) {
+  for (const b of parseBoxes(d, start, end)) {
+    if (b.type !== type) continue;
+    if (b.contentStart + minContent <= b.end) return b;
+  }
+  return null;
+}
+
+const handlerOf = (d, trak) => {
+  const mdia = findSafeBox(d, trak.contentStart, trak.end, 'mdia', 8);
+  if (!mdia) return null;
+  const hdlr = findSafeBox(d, mdia.contentStart, mdia.end, 'hdlr', 12);
+  if (!hdlr) return null;
+  return readType(d, hdlr.contentStart + 8);
+};
 
 /**
  * Remove (silence) the audio track from an MP4 by renaming its `trak` box to a
@@ -80,13 +98,7 @@ export function stripAudioFromMp4(input) {
 
   for (const trak of moovKids) {
     if (trak.type !== 'trak') continue;
-    const mdia = parseBoxes(d, trak.contentStart, trak.end).find((b) => b.type === 'mdia');
-    if (!mdia) continue;
-    const hdlr = parseBoxes(d, mdia.contentStart, mdia.end).find((b) => b.type === 'hdlr');
-    if (!hdlr) continue;
-    // hdlr content: version+flags(4) pre_defined(4) handler_type(4)
-    const handlerType = readType(d, hdlr.contentStart + 8);
-    if (handlerType === 'soun') {
+    if (handlerOf(d, trak) === 'soun') {
       writeType(d, trak.start + 4, TYPE); // rename trak -> free (same size)
       stripped = true;
     }
@@ -104,10 +116,8 @@ export function mp4TrackTypes(input) {
   const out = [];
   for (const trak of parseBoxes(d, moov.contentStart, moov.end)) {
     if (trak.type !== 'trak') continue;
-    const mdia = parseBoxes(d, trak.contentStart, trak.end).find((b) => b.type === 'mdia');
-    if (!mdia) continue;
-    const hdlr = parseBoxes(d, mdia.contentStart, mdia.end).find((b) => b.type === 'hdlr');
-    if (hdlr) out.push(readType(d, hdlr.contentStart + 8));
+    const h = handlerOf(d, trak);
+    if (h) out.push(h);
   }
   return out;
 }
@@ -116,35 +126,56 @@ function readU32(d, off) {
   return ((d[off] << 24) | (d[off + 1] << 16) | (d[off + 2] << 8) | d[off + 3]) >>> 0;
 }
 
-// Best-effort media info: duration (seconds) from the video track's mvhd/mdhd.
+function readU64(d, off) {
+  return readU32(d, off) * 2 ** 32 + readU32(d, off + 4);
+}
+
+// Best-effort media info: duration (seconds) from mvhd, and pixel dimensions
+// from the video track's tkhd (so Telegram gets real w/h/duration).
 export function mp4Info(input) {
   const d = input instanceof Uint8Array ? input : new Uint8Array(input);
   const top = parseBoxes(d, 0, d.length);
   const moov = top.find((b) => b.type === 'moov');
-  const info = { hasAudio: false, duration: 0 };
+  const info = { hasAudio: false, duration: 0, width: 0, height: 0 };
   if (!moov) return info;
-  // mvhd gives an overall duration/timescale
-  const mvhd = parseBoxes(d, moov.contentStart, moov.end).find((b) => b.type === 'mvhd');
+
+  // mvhd gives an overall duration/timescale.
+  const mvhd = findSafeBox(d, moov.contentStart, moov.end, 'mvhd', 20);
   if (mvhd) {
-    const version = d[mvhd.contentStart];
-    if (version === 1) {
-      const ts = readU32(d, mvhd.contentStart + 4 + 16);
-      const hi = readU32(d, mvhd.contentStart + 4 + 8 + 12);
-      const lo = readU32(d, mvhd.contentStart + 4 + 8 + 16);
-      const dur = (hi >>> 0) * 2 ** 32 + lo;
+    const cs = mvhd.contentStart;
+    const version = d[cs];
+    if (version === 1 && cs + 32 <= mvhd.end) {
+      const ts = readU32(d, cs + 4 + 16);
+      const dur = readU64(d, cs + 4 + 20);
       if (ts) info.duration = dur / ts;
-    } else {
-      const ts = readU32(d, mvhd.contentStart + 4 + 8);
-      const dur = readU32(d, mvhd.contentStart + 4 + 12);
+    } else if (cs + 20 <= mvhd.end) {
+      const ts = readU32(d, cs + 4 + 8);
+      const dur = readU32(d, cs + 4 + 12);
       if (ts) info.duration = dur / ts;
     }
   }
+
   for (const trak of parseBoxes(d, moov.contentStart, moov.end)) {
     if (trak.type !== 'trak') continue;
-    const mdia = parseBoxes(d, trak.contentStart, trak.end).find((b) => b.type === 'mdia');
-    if (!mdia) continue;
-    const hdlr = parseBoxes(d, mdia.contentStart, mdia.end).find((b) => b.type === 'hdlr');
-    if (hdlr && readType(d, hdlr.contentStart + 8) === 'soun') info.hasAudio = true;
+    const handler = handlerOf(d, trak);
+    if (handler === 'soun') info.hasAudio = true;
+    if (handler === 'vide') {
+      // tkhd: v0 84 bytes (width at +76, height at +80); v1 96 bytes (+88, +92).
+      const tkhd = findSafeBox(d, trak.contentStart, trak.end, 'tkhd', 12);
+      if (tkhd) {
+        const cs = tkhd.contentStart;
+        const version = d[cs];
+        const off = version === 1 ? cs + 88 : cs + 76;
+        if (off + 8 <= tkhd.end) {
+          const w = readU32(d, off) / 65536;
+          const h = readU32(d, off + 4) / 65536;
+          if (w > 0 && h > 0) {
+            info.width = Math.round(w);
+            info.height = Math.round(h);
+          }
+        }
+      }
+    }
   }
   return info;
 }

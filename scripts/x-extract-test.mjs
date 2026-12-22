@@ -20,9 +20,9 @@ assert.equal(r1[0].type, 'gif');
 console.log('  ✓ DOM candidates are used and tagged');
 
 // ---- 2) syndication with correct token derivation, gif + video merge ----
-let capturedUrl = '';
+let capturedUrls = [];
 globalThis.fetch = async (url) => {
-  capturedUrl = url;
+  capturedUrls.push(String(url));
   if (String(url).includes('syndication')) {
     return {
       ok: true,
@@ -50,8 +50,9 @@ globalThis.fetch = async (url) => {
   throw new Error('unexpected ' + url);
 };
 const r2 = await extractMediaFromTweet('https://x.com/u/status/1888000000000000000');
-assert.ok(/token=[a-z0-9]+/.test(capturedUrl), 'syndication uses a computed token, not "tweet": ' + capturedUrl);
-assert.ok(!capturedUrl.includes('token=tweet'), 'must not use the broken token=tweet');
+const synUrl = capturedUrls.find((u) => u.includes('syndication')) || '';
+assert.ok(/token=[a-z0-9]+/.test(synUrl), 'syndication uses a computed token, not "tweet": ' + synUrl);
+assert.ok(!synUrl.includes('token=tweet'), 'must not use the broken token=tweet');
 assert.equal(r2.length, 1);
 assert.ok(r2[0].url.endsWith('498x280/hi.mp4'), 'highest bitrate chosen');
 assert.equal(r2[0].type, 'gif');

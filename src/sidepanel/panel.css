@@ -386,6 +386,8 @@ code {
   font-size: 11.5px;
 }
 .q-count { color: var(--muted); }
+.q-tools { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.q-tools button[hidden] { display: none; }
 .queue-toolbar[hidden] { display: none; }
 .q-body { flex: 1; min-width: 0; }
 .q-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

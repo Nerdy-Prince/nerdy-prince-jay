@@ -91,6 +91,7 @@ function sendToOff(message, timeoutMs) {
 let readyPromise = null;
 
 // Wait until the offscreen worker answers PING, creating it if necessary.
+// Fast path: if the offscreen already answers, return immediately.
 async function waitOffscreenReady(budgetMs = 12000) {
   if (readyPromise) return readyPromise;
   readyPromise = (async () => {
@@ -131,9 +132,17 @@ async function off(message, timeoutMs = 32000, tries = 3) {
 
 /* -------------------------------- alarms --------------------------------- */
 
+// A 1-minute period wakes the service worker and creates/checks the offscreen
+// worker. It must NEVER unstick a stuck item: a legitimately long upload (or a
+// download over a slow link) may take minutes, and an unconditional RUN here
+// used to flip every in-flight item back to pending and re-download/re-upload
+// it from scratch. Now the alarm only starts work when the offscreen is NOT
+// already processing anything.
 async function heartbeat() {
   try {
     await ensureOffscreen();
+    const r = await off({ type: 'PING' }, 8000).catch(() => null);
+    if (!r || r.processing) return; // busy (or not answering yet) — leave it alone
     await off({ type: 'RUN' }, 10000).catch(() => {});
   } catch {
     /* ignore */
@@ -185,6 +194,14 @@ async function reinjectContentScripts() {
     /* no permission / no tabs — ignore */
   }
 }
+
+// The service worker can be killed after ~30s idle; the stale copy of an X tab
+// that was opened AFTER it died would otherwise keep an orphaned content script
+// until a manual refresh. Re-inject on every SW start (not only on install),
+// and use the startup/install event as a chance to kick the queue.
+chrome.runtime.onInstalled.addListener(() => {
+  reinjectContentScripts();
+});
 
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === KEEP_ALIVE_ALARM) heartbeat();
@@ -328,15 +345,10 @@ async function handleBridgeGif(payloads, sender) {
     type: p.type || 'video',
   }));
 
-  // Open the side panel first so the user sees progress (best-effort).
-  try {
-    if (sender?.tab?.windowId != null) {
-      await chrome.sidePanel.open({ windowId: sender.tab.windowId });
-    }
-  } catch {
-    /* ignore */
-  }
-
+  // Do NOT force-open the side panel here. One-click is meant to be silent:
+  // the offscreen worker owns the download/upload and keeps running with the
+  // panel closed. The user can open the panel from the toolbar icon whenever
+  // they want to watch the queue.
   const resp = await off({ type: 'ENQUEUE', items }, 20000).catch((e) => ({
     ok: false,
     error: String(e?.message || e),

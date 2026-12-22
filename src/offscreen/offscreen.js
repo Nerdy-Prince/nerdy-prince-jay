@@ -38,8 +38,15 @@ let alertBlocking = null;
 
 const runner = createQueueRunner({
   telegram: {
-    isAuthorized: () => Telegram.isAuthorized(),
+    isAuthorized: async () => {
+      // authState distinguishes "logged out" from a transient network failure.
+      // If the Telegram connect itself fails (offline), let the error propagate
+      // so the queue shows a retryable connection error rather than parking
+      // the item as «منتظر ورود به تلگرام».
+      return Telegram.isAuthorized();
+    },
     addGifToSaved: (bytes, filename, opts) => Telegram.addGifToSaved(bytes, filename, opts),
+    resetConnection: () => Telegram.resetConnection(),
   },
   load: async () => {
     // getLocal transparently proxies through the SW (offscreen has no storage).
@@ -86,8 +93,12 @@ function reply(sendResponse, fn) {
 }
 
 const OTEL = {
-  IS_AUTHORIZED: () => Telegram.isAuthorized().then((ok) => ({ authorized: !!ok })),
-  SEND_CODE: (m) => Telegram.sendLoginCode(m.phone).then((r) => ({ isCodeViaApp: r.isCodeViaApp })),
+  IS_AUTHORIZED: () =>
+    withTimeout(Telegram.authState(), 15000, 'CONNECT_TIMEOUT').then((r) => ({
+      authorized: !!r?.authorized,
+    })),
+  SEND_CODE: (m) =>
+    Telegram.sendLoginCode(m.phone).then((r) => ({ isCodeViaApp: r.isCodeViaApp })),
   SUBMIT_CODE: (m) => Telegram.submitLoginCode(m.code).then((me) => ({ me })),
   SUBMIT_PASSWORD: (m) => Telegram.submitPassword(m.password).then((me) => ({ me })),
   GET_COUNT: () => Telegram.getSavedGifCount().then((count) => ({ count })),
@@ -111,6 +122,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // in a bundled library can never freeze this worker (see lib/quiet.js).
         alertSilenced: !/native code/.test(String(globalThis.alert)),
         alertBlocking: alertBlocking === true,
+        processing: runner.isProcessing(),
       }));
       return true;
 
@@ -122,15 +134,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       reply(sendResponse, async () => {
         // Report authorization alongside the enqueue so the one-click button can
         // tell the user "log in first" instead of a false ✓. Bounded so a stalled
-        // connect cannot hold the reply.
-        let authorized = true;
-        try {
-          authorized = await withTimeout(Telegram.isAuthorized(), 8000, 'auth timeout');
-        } catch {
-          authorized = false;
-        }
+        // connect cannot hold the reply. A network hiccup is NOT reported as
+        // "not logged in": the item is queued either way.
         const r = await runner.enqueueAll(msg.items, msg.tweetUrl);
-        runner.processQueue('enqueue'); // fire and forget; updates stream back
+        runner.processQueue('enqueue').catch(() => {}); // fire and forget; updates stream back
+        let authorized = true;
+        let authUnknown = false;
+        try {
+          const st = await withTimeout(Telegram.authState(), 8000, 'auth timeout');
+          authorized = !!st?.authorized;
+        } catch {
+          authUnknown = true;
+        }
+        if (authUnknown) {
+          // Don't falsely tell the user to log in when we just couldn't reach
+          // Telegram. The stored session still tells us if they are signed in.
+          const me = await Store.getMe().catch(() => null);
+          if (me) authorized = true;
+        }
         return { ...r, authorized: !!authorized };
       });
       return true;
@@ -159,9 +180,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
 
     case 'REMOVE':
-      reply(sendResponse, async () => ({
-        queue: (await runner.removeItem(msg.id)).queue ?? (await runner.getQueue()),
-      }));
+      reply(sendResponse, async () => {
+        await runner.removeItem(msg.id);
+        return { queue: await runner.getQueue() };
+      });
       return true;
 
     case 'CLEAR_DONE':
@@ -178,7 +200,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // heartbeat and the "cleared" session comes back.
       reply(sendResponse, async () => {
         await Telegram.logout().catch(() => {});
-        runner.clearAll();
+        await runner.clearAll();
         return { ok: true };
       });
       return true;
@@ -191,12 +213,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 /* -------------------------------- startup -------------------------------- */
 
 // If the extension/offscreen was just (re)created while items were queued, pick
-// them up immediately.
+// them up immediately. `working` items left over from a killed offscreen are
+// repaired to pending by the runner on the first run, so they trigger a run too.
 (async () => {
   try {
     const q = await runner.getQueue();
-    if (q.some((it) => it.state === 'pending')) {
-      runner.processQueue('startup');
+    if (q.some((it) => it.state === 'pending' || it.state === 'working')) {
+      runner.processQueue('startup').catch(() => {});
     } else {
       broadcastState(q);
     }

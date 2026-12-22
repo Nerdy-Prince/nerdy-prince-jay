@@ -10,13 +10,17 @@
 const SYNDICATION = 'https://cdn.syndication.twimg.com/tweet-result';
 const FXTWITTER = 'https://api.fxtwitter.com';
 
+// Accept query-string status URLs too (e.g. ?status/123 or /i/web/status/123).
 export function extractIdFromUrl(url) {
   try {
     const u = new URL(url);
-    const m = u.pathname.match(/\/status\/(\d+)/);
+    const path = u.pathname + u.search;
+    const m = path.match(/\/status\/(\d+)/);
     return m ? m[1] : null;
   } catch {
-    return null;
+    const s = String(url || '');
+    const m = s.match(/\/status\/(\d+)/);
+    return m ? m[1] : null;
   }
 }
 
@@ -27,9 +31,13 @@ function syndicationToken(id) {
 
 // Pick the largest mp4 among variants, ignoring HLS (.m3u8).
 function bestMp4(variants = []) {
-  const mp4s = (variants || []).filter(
-    (v) => v && /video\/mp4/.test(v.type || '') && (v.src || v.url),
-  );
+  const mp4s = (variants || []).filter((v) => {
+    if (!v || !(v.src || v.url)) return false;
+    if (v.type && /video\/mp4/.test(v.type)) return true;
+    if (v.content_type && /video\/mp4/.test(v.content_type)) return true;
+    if (v.container && /mp4/i.test(v.container)) return true;
+    return /\.mp4(?:[?#&]|$)/i.test(v.src || v.url) && !/m3u8/i.test(v.src || v.url);
+  });
   if (!mp4s.length) return null;
   const bitrate = (v) => parseInt(v.bitrate || '0', 10) || 0;
   const dims = (v) => {
@@ -38,6 +46,36 @@ function bestMp4(variants = []) {
   };
   mp4s.sort((a, b) => bitrate(b) - bitrate(a) || dims(b) - dims(a));
   return mp4s[0].src || mp4s[0].url;
+}
+
+// Normalize media from fxtwitter / syndication shapes into { url, type, w, h, poster, hasVideo }.
+// Handles both the 2026 fxtwitter shape (url/format/thumbnail_url/formats/variants,
+// `videos` + `animated_gifs` + `all`) and the older Twitter-style shape.
+function mediaEntryFromFx(m, fallbackType) {
+  if (!m) return null;
+  const src =
+    (m.url && (!m.format || /video|mp4/i.test(m.format)) && !/\.jpg|\.jpeg|\.png|\.webp/i.test(m.url) ? m.url : null) ||
+    bestMp4(m.variants) ||
+    bestMp4(m.formats) ||
+    (m.url && /\.mp4/i.test(m.url) ? m.url : null);
+  if (!src) return null;
+  const isGif = m.type === 'gif' || m.type === 'animated_gif' || isGifUrl(src);
+  return {
+    url: src,
+    type: isGif ? 'gif' : fallbackType || 'video',
+    width: m.width || m.original_info?.width || null,
+    height: m.height || m.original_info?.height || null,
+    poster: m.thumbnail_url || m.poster || m.media_url_https || null,
+  };
+}
+
+// New-style tweet_video ids are alphanumeric (e.g. HD57eE8bgAALju1), older ones
+// numeric. Match both so dedupe works across every clip on X.
+const VIDEO_ID_RE = /(?:amplify_video|tweet_video|ext_tw_video)\/([A-Za-z0-9_-]+)/;
+
+export function videoIdOf(url) {
+  const m = String(url || '').match(VIDEO_ID_RE);
+  return m ? m[1] : null;
 }
 
 export function isGifUrl(url) {
@@ -74,30 +112,30 @@ export function fromDom(scope) {
 }
 
 // ---------- source 2: syndication ----------
-async function fromSyndication(tweetId) {
-  const url = `${SYNDICATION}?id=${tweetId}&token=${syndicationToken(tweetId)}&lang=en&omit_script=1`;
-  const res = await fetch(url, { credentials: 'omit' });
-  if (!res.ok) throw new Error(`syndication ${res.status}`);
-  const data = await res.json();
-  if (!data || !data.id_str) return [];
-
+function collectSyndicationMedia(data) {
   const out = [];
+  const seen = new Set();
   const collect = (m) => {
     if (!m) return;
     const variants = m.video_info?.variants || [];
-    const src = bestMp4(variants);
-    if (src && (m.type === 'animated_gif' || m.type === 'video')) {
-      out.push({
-        url: src,
-        type: m.type === 'animated_gif' ? 'gif' : 'video',
-        width: m.original_info?.width || null,
-        height: m.original_info?.height || null,
-        poster: m.media_url_https || m.media_url || null,
-      });
+    if (variants.length && (m.type === 'animated_gif' || m.type === 'video' || !m.type)) {
+      const src = bestMp4(variants);
+      if (src && !seen.has(src)) {
+        seen.add(src);
+        out.push({
+          url: src,
+          type: m.type === 'animated_gif' ? 'gif' : isGifUrl(src) ? 'gif' : 'video',
+          width: m.original_info?.width || null,
+          height: m.original_info?.height || null,
+          poster: m.media_url_https || m.media_url || null,
+        });
+      }
     }
-    if (Array.isArray(m.variants)) {
+    // Newer syndication shape puts variants directly on the media object.
+    if (Array.isArray(m.variants) && m.variants.length) {
       const s = bestMp4(m.variants);
-      if (s) {
+      if (s && !seen.has(s)) {
+        seen.add(s);
         out.push({
           url: s,
           type: isGifUrl(s) ? 'gif' : 'video',
@@ -113,36 +151,52 @@ async function fromSyndication(tweetId) {
   if (Array.isArray(data.mediaDetails)) data.mediaDetails.forEach(collect);
   const ee = data.entities?.media || data.extended_entities?.media;
   if (Array.isArray(ee)) ee.forEach(collect);
+  // A quote tweet's inner media lives nested under quoted_tweet / quoted_status.
+  const quoted = data.quoted_tweet || data.quoted_status;
+  if (quoted) out.push(...collectSyndicationMedia(quoted));
   return out;
 }
 
+async function fromSyndication(tweetId) {
+  const url = `${SYNDICATION}?id=${tweetId}&token=${syndicationToken(tweetId)}&lang=en&omit_script=1`;
+  const res = await fetch(url, { credentials: 'omit' });
+  if (!res.ok) throw new Error(`syndication ${res.status}`);
+  const data = await res.json();
+  if (!data || (!data.id_str && !data.id)) return [];
+  return collectSyndicationMedia(data);
+}
+
 // ---------- source 3: fxtwitter ----------
+// fxtwitter exposes quote tweets under `tweet.quote`; when the outer tweet has
+// no media of its own (a pure quote), its media is only reachable there.
+function collectFxMedia(t) {
+  const out = [];
+  const seen = new Set();
+  const push = (m, fallbackType) => {
+    const e = mediaEntryFromFx(m, fallbackType);
+    if (!e || seen.has(e.url)) return;
+    seen.add(e.url);
+    out.push(e);
+  };
+  if (!t) return out;
+  const media = t.media;
+  if (media) {
+    (media.videos || []).forEach((m) => push(m, 'video'));
+    (media.animated_gifs || []).forEach((m) => push(m, 'gif'));
+    (media.gifs || []).forEach((m) => push(m, 'gif'));
+    (media.all || []).forEach((m) => {
+      if (m && (m.url || m.variants || m.formats)) push(m, /gif/i.test(m.type || m.format || '') ? 'gif' : 'video');
+    });
+  }
+  if (t.quote) out.push(...collectFxMedia(t.quote));
+  return out;
+}
+
 async function fromFxTwitter(tweetId) {
   const res = await fetch(`${FXTWITTER}/status/${tweetId}`, { credentials: 'omit' });
   if (!res.ok) throw new Error(`fxtwitter ${res.status}`);
   const data = await res.json();
-  const t = data?.tweet;
-  if (!t?.media) return [];
-
-  const out = [];
-  const push = (m, fallbackType) => {
-    if (!m) return;
-    const src = m.url || bestMp4(m.variants);
-    if (!src) return;
-    out.push({
-      url: src,
-      type: m.type === 'gif' || isGifUrl(src) ? 'gif' : fallbackType || 'video',
-      width: m.width || null,
-      height: m.height || null,
-      poster: m.thumbnail_url || null,
-    });
-  };
-  (t.media.videos || []).forEach((m) => push(m, 'video'));
-  (t.media.animated_gifs || []).forEach((m) => push(m, 'gif'));
-  (t.media.all || []).forEach((m) => {
-    if (m && (m.url || m.variants)) push(m, /gif/i.test(m.type || '') ? 'gif' : 'video');
-  });
-  return out;
+  return collectFxMedia(data?.tweet);
 }
 
 /**
@@ -164,21 +218,17 @@ export async function extractMediaFromTweet(tweetUrl, opts = {}) {
     return finish(results, tweetId);
   }
   if (tweetId) {
-    try {
-      results.push(
-        ...(await withTimeout(fromSyndication(tweetId), 6000)).map((m) => ({ ...m, source: 'syndication' })),
-      );
-    } catch (e) {
-      /* ignore */
+    // Run both public endpoints in parallel so a 403/slow syndication (common
+    // nowadays) never delays the fxtwitter path, and merge whatever each finds.
+    const [syn, fx] = await Promise.allSettled([
+      withTimeout(fromSyndication(tweetId), 6000),
+      withTimeout(fromFxTwitter(tweetId), 6000),
+    ]);
+    if (syn.status === 'fulfilled') {
+      results.push(...syn.value.map((m) => ({ ...m, source: 'syndication' })));
     }
-    if (!results.some((m) => m.url)) {
-      try {
-        results.push(
-          ...(await withTimeout(fromFxTwitter(tweetId), 6000)).map((m) => ({ ...m, source: 'fxtwitter' })),
-        );
-      } catch (e) {
-        /* ignore */
-      }
+    if (fx.status === 'fulfilled') {
+      results.push(...fx.value.map((m) => ({ ...m, source: 'fxtwitter' })));
     }
   }
 
@@ -186,11 +236,13 @@ export async function extractMediaFromTweet(tweetUrl, opts = {}) {
 }
 
 // A network fallback must never be able to hang the click; bound every attempt.
+// Clear the timer when the promise settles so no stray timer stays alive.
 function withTimeout(promise, ms) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('extract timeout')), ms)),
-  ]);
+  let t;
+  const timeout = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error('extract timeout')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
 }
 
 // De-dup by the actual video id, so the same clip from the DOM (a different
@@ -199,10 +251,6 @@ function withTimeout(promise, ms) {
 // video we keep the best: prefer a real gif, then the DOM source, then the
 // highest resolution.
 function finish(results, tweetId) {
-  const videoIdOf = (u) => {
-    const m = String(u).match(/(?:amplify_video|tweet_video|ext_tw_video)\/(\d+)/);
-    return m ? m[1] : null;
-  };
   const resOf = (u) => {
     const m = String(u).match(/\/(\d+)x(\d+)\//);
     return m ? parseInt(m[1], 10) * parseInt(m[2], 10) : 0;

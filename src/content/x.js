@@ -93,27 +93,86 @@ async function sendMsgRetry(message, tries = 2, timeoutMs = 30000) {
   throw lastErr;
 }
 
-/* ------------------------------ discovery ------------------------------ */
-function tweetUrlOf(article) {
-  if (!article) return null;
-  // Only consider links THIS tweet owns. A tweet that quotes (or links) another
-  // shows the quoted tweet as a NESTED <article>, and the first `/status/` link
-  // in the outer article can be the nested tweet's — which would attribute the
-  // quoted media to the outer tweet and make extraction find nothing
-  // («گیفی پیدا نشد»). So we drop any link that lives inside a deeper article,
-  // then prefer the tweet's own permalink (the one wrapping its <time>).
-  const links = [...article.querySelectorAll('a[href*="/status/"]')].filter(
+// The outer <article> that owns a nested quoted tweet. X renders a quoted tweet
+// as an <article> inside the outer one, so an article that contains another
+// <article> is a quote wrapper — not a tweet that owns media.
+function outermostArticleOf(article) {
+  let cur = article;
+  let p = cur.parentElement?.closest?.('article');
+  while (p) {
+    cur = p;
+    p = cur.parentElement?.closest?.('article');
+  }
+  return cur;
+}
+
+// The tweet id a status link points at, or null.
+function statusIdFromHref(href) {
+  try {
+    const u = new URL(href, location.origin);
+    const m = (u.pathname + u.search).match(/\/status\/(\d+)/);
+    return m ? m[1] : null;
+  } catch {
+    const m = String(href || '').match(/\/status\/(\d+)/);
+    return m ? m[1] : null;
+  }
+}
+
+// Links that belong to THIS article (not to a nested quoted article).
+function ownLinks(article) {
+  return [...article.querySelectorAll('a[href*="/status/"]')].filter(
     (a) => a.closest('article') === article,
   );
+}
+
+// The tweetUrl of an article's OWN tweet.
+function tweetUrlOf(article) {
+  if (!article) return null;
+  const links = ownLinks(article);
   const link = links.find((a) => a.querySelector('time')) || links[0];
   if (!link) return null;
-  try {
-    const u = new URL(link.href, location.origin);
-    const m = u.pathname.match(/^\/[^/]+\/status\/(\d+)/);
-    return m ? u.origin + '/i/status/' + m[1] : null;
-  } catch {
-    return null;
+  const id = statusIdFromHref(link.href);
+  return id ? `https://x.com/i/status/${id}` : null;
+}
+
+// The tweet whose id the button should submit:
+//  - If this article owns its own <video> / thumb -> its own tweet id.
+//  - Otherwise (a pure quote tweet, outer article owns no media) -> the NESTED
+//    quoted tweet's id, because extraction for a media-less outer tweet (or on
+//    a quoted tweet) returns the quoted tweet's media.
+//  - Nested quote article with no own link -> fall back to the first status
+//    link inside it.
+function targetTweetUrlOf(article) {
+  if (!article) return null;
+  const self = tweetUrlOf(article);
+  const ownsMedia = ownVideosOf(article).length > 0 || hasAnimatedThumb(article);
+  if (ownsMedia) return self || tweetUrlOfNested(article);
+  // Outer article with a nested quoted article?
+  // Exclude `article` itself: for a nested quoted article, `a.closest('article')`
+  // is `a`, not the outer element, so filtering by closest(article) === article
+  // would wrongly drop every nested article.
+  const nested = [...article.querySelectorAll('article')].filter((a) => a !== article);
+  const quotedWithMedia = nested.find((a) => ownVideosOf(a).length > 0 || hasAnimatedThumb(a));
+  if (quotedWithMedia) {
+    return tweetUrlOf(quotedWithMedia) || tweetUrlOfNested(quotedWithMedia) || self;
   }
+  // Pure quote with the player rendered outside the inner <article> (nested
+  // exists but no nested node holds the media): still target the quoted id.
+  if (nested.length) {
+    const q = nested[0];
+    return tweetUrlOf(q) || tweetUrlOfNested(q) || self;
+  }
+  // A nested quoted article itself: its own link may be missing on some DOMs.
+  return self || tweetUrlOfNested(article);
+}
+
+// Fallback for a nested quoted article whose own status link isn't inside it:
+// the outer article's first own link is the outer id, which is wrong; look for
+// any link that lives inside a deeper-quoted block.
+function tweetUrlOfNested(article) {
+  const anyLink = article.querySelector('a[href*="/status/"]');
+  const id = anyLink && statusIdFromHref(anyLink.href);
+  return id ? `https://x.com/i/status/${id}` : null;
 }
 
 function hasAnimatedThumb(article) {
@@ -161,6 +220,18 @@ function domCandidatesOf(article) {
     }
   });
   return out;
+}
+
+// Harvest DOM candidates for `article` and, if it has none, for any nested
+// quoted article (a pure quote tweet renders the media inside the nested one).
+function domCandidatesDeep(article) {
+  const own = domCandidatesOf(article);
+  if (own.length) return own;
+  for (const nested of article.querySelectorAll('article')) {
+    const c = domCandidatesOf(nested);
+    if (c.length) return c;
+  }
+  return [];
 }
 
 /* --------------------------------- icons -------------------------------- */
@@ -601,7 +672,7 @@ function resetState(entry) {
 /* -------------------------------- action -------------------------------- */
 async function addToTelegram(entry) {
   const { article } = entry;
-  const tweetUrl = article ? tweetUrlOf(article) : null;
+  const tweetUrl = article ? targetTweetUrlOf(article) : null;
   if (!tweetUrl) {
     setState(entry, 'err', 'توییت پیدا نشد');
     return;
@@ -609,7 +680,9 @@ async function addToTelegram(entry) {
   const tweetId = (tweetUrl.match(/status\/(\d+)/) || [])[1];
 
   setState(entry, 'busy', 'در حال خواندن…');
-  const domCandidates = article ? domCandidatesOf(article) : [];
+  // Harvest DOM candidates from the article that actually owns this video, AND
+  // from nested quoted articles (a pure quote renders the video inside them).
+  const domCandidates = article ? domCandidatesDeep(article) : [];
 
   let media;
   try {
@@ -738,17 +811,18 @@ async function runInline(article, btn) {
     }
   };
 
-  const tweetUrl = tweetUrlOf(article);
+  const tweetUrl = targetTweetUrlOf(article);
   if (!tweetUrl) { state('err', 'توییت پیدا نشد'); return; }
   const tweetId = (tweetUrl.match(/status\/(\d+)/) || [])[1];
 
   state('busy', 'در حال خواندن…');
   let media;
+  const domCandidates = domCandidatesDeep(article);
   try {
     media = await sendMsgRetry({
       type: 'EXTRACT_TWEET',
       tweetUrl,
-      domCandidates: domCandidatesOf(article),
+      domCandidates,
       tweetId,
     });
   } catch (err) {
@@ -801,6 +875,55 @@ function ensureArticle(article) {
   // Inline fallback only when there is no owned video and this article has its
   // own animated thumbnail.
   if (!ownVideosOf(article).length && hasAnimatedThumb(article)) ensureInlineFallback(article);
+  // Pure quote tweet: the outer article renders the quoted video inside a
+  // nested <article>. If the nested article owns no video/thumb directly (X
+  // sometimes puts the player outside the inner article), attach an inline
+  // fallback here that targets the quoted tweet.
+  const nested = [...article.querySelectorAll('article')].filter((a) => a !== article);
+  if (
+    nested.length &&
+    !ownVideosOf(article).length &&
+    !hasAnimatedThumb(article) &&
+    !nested.some((a) => ownVideosOf(a).length > 0 || hasAnimatedThumb(a))
+  ) {
+    // Any <video> inside the article (even one whose closest() is unclear).
+    const anyVideo = article.querySelector('video');
+    const anyThumb = article.querySelector('img[src*="tweet_video_thumb"], img[src*="amplify_video_thumb"]');
+    if (anyVideo || anyThumb) ensureQuoteFallback(article, nested);
+  }
+}
+
+// Pure quote-tweet fallback: the outer article has a nested quoted <article>,
+// but the video/thumb sits outside the inner article (or the inner article was
+// reconciled). Attach a chip that targets the quoted tweet id, not the outer.
+function ensureQuoteFallback(article, nested) {
+  if (inlineFor.has(article) && article.contains(inlineFor.get(article))) return;
+  const anchor =
+    article.querySelector('[data-testid="videoPlayer"]') ||
+    article.querySelector('[data-testid="videoComponent"]') ||
+    article.querySelector('img[src*="tweet_video_thumb"]')?.closest('div') ||
+    article.querySelector('img[src*="amplify_video_thumb"]')?.closest('div');
+  if (!anchor) return;
+
+  const holder = document.createElement('div');
+  holder.className = HOLDER_CLASS;
+  holder.setAttribute('data-hidden', hidden ? '1' : '0');
+  const btn = document.createElement('button');
+  btn.className = BTN_CLASS + ' np-inline';
+  btn.type = 'button';
+  btn.dir = 'rtl';
+  btn.lang = 'fa';
+  btn.title = 'افزودن به GIFهای تلگرام';
+  btn.setAttribute('aria-label', 'افزودن به تلگرام');
+  btn.innerHTML = `<span class="np-ico">${PLANE_ICON}</span><span class="np-text">به تلگرام</span>`;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!btn.classList.contains('np-busy')) runInline(article, btn);
+  });
+  holder.appendChild(btn);
+  anchor.parentElement?.insertBefore(holder, anchor.nextSibling);
+  inlineFor.set(article, holder);
 }
 
 function scan() {
@@ -836,11 +959,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const out = [];
     const seenUrls = new Set();
     document.querySelectorAll('article').forEach((article) => {
-      const url = tweetUrlOf(article);
-      if (!url) return;
-      const id = (url.match(/status\/(\d+)/) || [])[1];
-      if (wantId && id !== wantId) return;
-      domCandidatesOf(article).forEach((c) => {
+      // Match either the article's own id OR the quoted-tweet target (for an
+      // outer article that purely quotes the requested tweet).
+      const candidates = [tweetUrlOf(article), targetTweetUrlOf(article)];
+      let matched = false;
+      if (wantId) {
+        matched = candidates.some((u) => u && (u.match(/status\/(\d+)/) || [])[1] === wantId);
+      } else {
+        matched = candidates.some(Boolean);
+      }
+      if (!matched) return;
+      const nested = wantId
+        ? [...article.querySelectorAll('article')].find(
+            (a) => (tweetUrlOf(a)?.match(/status\/(\d+)/) || [])[1] === wantId,
+          )
+        : null;
+      const srcArticle = nested || article;
+      domCandidatesDeep(srcArticle).forEach((c) => {
         if (seenUrls.has(c.url)) return;
         seenUrls.add(c.url);
         out.push(c);

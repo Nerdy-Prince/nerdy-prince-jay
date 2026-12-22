@@ -1,6 +1,6 @@
 {
   "name": "nerdy-prince-jay",
-  "version": "1.5.1",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "description": "Jay — Chrome extension that sends GIFs from X straight to your Telegram saved-GIF collection.",
@@ -9,9 +9,9 @@
     "icons": "python3 scripts/make-icons.py",
     "build": "node build.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "test": "node scripts/x-extract-test.mjs && node scripts/quote-tweet-test.mjs && node scripts/dom-check.mjs && node scripts/bugfix-test.mjs && node scripts/dedupe-test.mjs && node scripts/queue-tidy-test.mjs && node scripts/gif-flow-test.mjs && node scripts/quiet-test.mjs && node scripts/download-test.mjs && node scripts/persistence-test.mjs && node scripts/storage-proxy-test.mjs && node scripts/sw-test.mjs && node scripts/mp4-test.mjs && node scripts/abort-reset-test.mjs",
+    "test": "node scripts/x-extract-test.mjs && node scripts/quote-tweet-test.mjs && node scripts/dom-check.mjs && node scripts/bugfix-test.mjs && node scripts/dedupe-test.mjs && node scripts/queue-tidy-test.mjs && node scripts/gif-flow-test.mjs && node scripts/quiet-test.mjs && node scripts/download-test.mjs && node scripts/persistence-test.mjs && node scripts/storage-proxy-test.mjs && node scripts/sw-test.mjs && node scripts/mp4-test.mjs && node scripts/abort-reset-test.mjs && node scripts/slow-download-test.mjs && node scripts/upgrade-v2-test.mjs",
     "dist": "npm run icons && npm run build",
-    "verify": "node scripts/e2e-verify.mjs && node scripts/overlay-verify.mjs && node scripts/reinject-verify.mjs && node scripts/quiet-verify.mjs",
+    "verify": "node scripts/e2e-verify.mjs && node scripts/overlay-verify.mjs && node scripts/reinject-verify.mjs && node scripts/quiet-verify.mjs && node scripts/slow-verify.mjs",
     "zip": "cd dist && zip -r -FS ../nerdy-prince-jay.zip ."
   },
   "devDependencies": {

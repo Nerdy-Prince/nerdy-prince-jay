@@ -2,6 +2,120 @@
 
 All notable changes to this project are documented here.
 
+## [1.7.0] — 2026-12-22
+
+### Fixed — one-click no longer pops the panel open; quote tweets & extraction
+- **One-click no longer force-opens the side panel.** `handleBridgeGif()` in the
+  service worker called `chrome.sidePanel.open()` on every click. That both
+  interrupted the user and made transfers feel tied to the panel. The panel now
+  only opens when the user clicks the toolbar icon; the offscreen worker queues
+  and transfers with the panel closed, and progress is there whenever the panel
+  is opened.
+- **Quote tweets in the current X DOM.** X can render a pure quote tweet's
+  player outside the nested quoted `<article>` (or reconcile the inner article
+  without a link). Added `targetTweetUrlOf()` (pure quote → quoted tweet id),
+  `domCandidatesDeep()` (harvest the nested video when the outer article owns
+  none), and `ensureQuoteFallback()` (inline chip when the video sits outside
+  the inner article). Fixed the nested-article filter bug (`a.closest('article')
+  === article` is always true for the nested node itself).
+- **The extractor now runs syndication and fxtwitter in parallel** instead of
+  serially — syndication `Forbidden` no longer adds a round-trip delay, and a
+  slow endpoint doesn't block the other.
+- **2026 fxtwitter payload shape.** `mediaEntryFromFx()` reads `formats`,
+  `variants`, `content_type`, `container`, `thumbnail_url` and `format`, so
+  clips like the current `media.all` objects (no `type: animated_gif`) are
+  parsed with real width/height. `bestMp4()` also accepts `content_type` /
+  `.mp4` containers.
+- **Quote-tweet data APIs.** `fromFxTwitter()` now follows `tweet.quote` and
+  `fromSyndication()` follows `quoted_tweet` / `quoted_status`, so pure quote
+  tweets (outer tweet has no media) resolve to the quoted clip.
+
+### Fixed — hung transfers and restarts
+- **`addGifToSaved()` had no per-step timeouts**, so a wedged GramJS call could
+  hold the queue. Every step (`uploadFile`, `sendFile`, `SaveGif`,
+  `DeleteMessages`) is now bounded, checked against the item's abort signal, and
+  reports `آپلود طول کشید`.
+- **`resetConnection()` now rejects pending GramJS request states** before
+  disconnecting, so internal upload retry loops exit instead of leaking a stuck
+  socket. `authState()` distinguishes missing credentials (no auto-retry) from
+  transport failures (auto-retry).
+- **Retry backoff no longer resets while blocked by a network error** (it only
+  resets after a successful pass), and a manual `processQueue` cancels the
+  pending backoff timer.
+- **Offscreen startup resumes leftover `working` items** (not only `pending`)
+  after the worker is restarted/killed mid-transfer.
+- Re-inject the content script on `onInstalled` (already) and keep the SW
+  heartbeat skipping `RUN` while busy.
+
+### Tests
+- Added `scripts/upgrade-v2-test.mjs` (quote DOM helpers, 2026 fxtwitter/quote
+  shapes, parallel extraction timing, no `sidePanel.open` on bridge, offscreen
+  startup resume). Full unit suite: 15 scripts + all 5 browser verification
+  scripts green.
+
+## [1.6.0] — 2026-12-22
+
+### Fixed — the real reason downloads/transfers took forever
+- **The 1-minute heartbeat was silently resetting in-flight work.** Every alarm
+  tick unconditionally sent `RUN` → `processQueue()`, whose first step
+  (`repairStuck()`) flipped the *currently uploading* item from `working` back
+  to `pending` and re-downloaded/re-uploaded it from zero. A clip that took more
+  than 60 seconds to download + upload could therefore **never finish** — it kept
+  restarting. The heartbeat now checks `PING.processing` and leaves busy work
+  alone; `repairStuck()` is only reached when the runner is genuinely idle.
+- **Concurrent `processQueue()` calls could double-process an item.** The
+  `processing` lock was set *after* `await ensureLoaded()` / `repairStuck()`, so
+  two callers (heartbeat + enqueue, panel boot + enqueue) could both pass the
+  guard and download/upload the same clip twice. The lock is now taken
+  synchronously before any await.
+- **Unknown-length (chunked) downloads hit the 25s stall timeout.** The old code
+  fell back to `res.arrayBuffer()` when `content-length` was missing, so the
+  stall clock never reset while bytes arrived. Downloads now always stream via
+  the reader and reset the stall timer on every chunk, reporting KB progress.
+- **Uploads lacked a progress watchdog.** A slow upload could only fail at the
+  10-minute ceiling, and a wedged GramJS socket stayed wedged for the next item.
+  Uploads now have a 45s *no-progress* stall timer (reset on every
+  `onProgress` tick), set `onProgress.isCanceled` so GramJS stops, and reset the
+  MTProto connection on a stall.
+- **Network hiccups looked like “logged out”.** `isAuthorized()` used GramJS's
+  `checkAuthorization()`, which swallows *all* errors and returns `false` — so a
+  transient network failure parked the whole queue as «منتظر ورود به تلگرام» until
+  the next heartbeat and made the X button claim the user had to log in. A new
+  `authState()` distinguishes auth errors from transport failures; transport
+  errors now keep the queue retrying automatically (with backoff).
+- **Authorization was re-checked for every queued clip.** It is now checked once
+  per run, and `ensureConnected()` is single-flighted and drops a dead sender.
+- **Deleting an in-flight queue item did not stop it.** `removeItem`/`clearAll`
+  now abort the active download/upload.
+- **Dedupe missed new-style alphanumeric `tweet_video` ids** (e.g.
+  `tweet_video/HD57eE8bgAALju1.mp4`): only numeric ids matched, so the same clip
+  could be queued twice. Both queue dedupe and the extractor now share a
+  `videoIdOf()` that accepts alphanumeric and numeric ids.
+- **Panel progress spam.** Progress updates re-rendered the entire queue DOM on
+  every received chunk / upload tick, and the panel rebuilt the list under the
+  focused button. Updates are now throttled (~80ms), focus is preserved across
+  re-renders, and per-item `setLocal(queue)` writes are serialized so they can
+  never land out of order.
+
+### Improved
+- **Upload retries reuse the downloaded clip.** Successful downloads are kept
+  briefly in memory (capped at 64MB) keyed by item id, so retrying a failed
+  upload does not re-fetch the clip from X.
+- **Auto-retry with exponential backoff** when the queue is blocked only by a
+  transient Telegram connection failure (no more waiting for the 1-min alarm).
+- **Upload speed + metadata.** Clips over 1MB upload with 4 workers; the video
+  attributes now carry real width/height/duration parsed from the MP4 `tkhd`/
+  `mvhd` (previously `duration: 0`).
+- **«تلاش مجدد همهٔ خطاها»** button in the queue toolbar, and the toolbar count
+  now includes errored items instead of hiding them.
+- **Safer MP4 parser** against truncated `hdlr`/`mvhd`/`tkhd` boxes; added
+  `mp4Info()` width/height extraction.
+- **Paste-by-URL** now prefers the active X tab when harvesting DOM media.
+- **Less console noise**: GramJS log level set to `error`; stray extractor
+  timeouts are cleared when the promise settles.
+- Added `scripts/slow-download-test.mjs` and `scripts/slow-verify.mjs` (unit +
+  real-browser) pinning the heartbeat/concurrency/cancel/cache behaviour.
+
 ## [1.5.1] — 2026-12-14
 
 ### Fixed
